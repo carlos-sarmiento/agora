@@ -1,0 +1,55 @@
+// Shared domain types. Config is defined by the zod schema in config.ts and
+// re-exported here so callers have one types entry point.
+
+export type { Config, Agent } from './config.js';
+
+/** Stored artifact kind (exhaustive, §5.3 / D21). */
+export type ArtifactKind = 'markdown' | 'file' | 'bundle';
+
+/**
+ * Git provenance recorded on publish. `null` when the agent didn't
+ * supply one.
+ */
+export interface GitOrigin {
+  origin: string;
+  branch: string;
+  revision: string;
+  dirty: boolean;
+}
+
+/**
+ * Artifact metadata sidecar (exact schema). Persisted pretty-printed
+ * (2-space JSON) at `{repo}/.index/{project}/{name}.json`. `schema` is always 1.
+ */
+export interface ArtifactMeta {
+  schema: 1;
+  project: string;
+  name: string;
+  kind: ArtifactKind;
+  /** 1–500 chars. */
+  description: string;
+  /** = token identity, server-derived (§3a). */
+  agent: string;
+  /** content type; bundles use `text/html; charset=utf-8`. */
+  content_type: string;
+  /** file: byte size; bundle: sum of extracted files. */
+  size_bytes: number;
+  /** ISO 8601 (`new Date(now).toISOString()`). */
+  created_at: string;
+  updated_at: string;
+  expires_at: string;
+  git_origin: GitOrigin | null;
+}
+
+/**
+ * In-memory + on-disk staging record. Mirrored at
+ * `/data/staging/{handle}.json`; bytes at `/data/staging/{handle}.bin`.
+ */
+export interface StagingRecord {
+  handle: string;
+  size_bytes: number;
+  /** = token identity of the uploader. */
+  agent: string;
+  /** ISO 8601. */
+  created_at: string;
+}

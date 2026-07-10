@@ -1,0 +1,97 @@
+// Config loading with zod validation.
+// loadConfig(path) throws a typed ConfigError on any failure; main.ts turns
+// that into `config error: {path}: {issue}` on stderr + exit 1. main.ts
+// is NOT part of P0 — this module only throws.
+
+import { readFileSync } from 'node:fs';
+import { parse as parseYaml } from 'yaml';
+import { z } from 'zod';
+import { DEFAULT_ALLOWED_EXTENSIONS } from './names.js';
+
+/** Typed error carrying the config path and the human-readable issue. */
+export class ConfigError extends Error {
+  readonly path: string;
+  readonly issue: string;
+  constructor(path: string, issue: string) {
+    super(`config error: ${path}: ${issue}`);
+    this.name = 'ConfigError';
+    this.path = path;
+    this.issue = issue;
+  }
+}
+
+const AgentSchema = z.object({
+  name: z.string().min(1),
+  // Plaintext bearer token, >= 16 chars enforced.
+  token: z.string().min(16),
+});
+
+// exhaustive schema. Defaults applied by zod. ttl bounds (1..30) are on the
+// CONFIG values themselves per comments — this is distinct from per-artifact
+// ttl_days validation, which lives in a handler, not here.
+const ConfigSchema = z.object({
+  base_url: z
+    .string()
+    .min(1)
+    // strip exactly one trailing slash; keep inner path segments.
+    .transform((s) => s.replace(/\/$/, '')),
+  port: z.number().int().positive().default(8700),
+  data_dir: z.string().min(1).default('/data'),
+  default_ttl_days: z.number().int().min(1).max(30).default(7),
+  max_ttl_days: z.number().int().min(1).max(30).default(30),
+  staging_claim_minutes: z.number().int().positive().default(30),
+  max_inline_mb: z.number().int().positive().default(50),
+  max_upload_mb: z.number().int().positive().default(1024),
+  allowed_extensions: z
+    .array(z.string().min(1))
+    .default([...DEFAULT_ALLOWED_EXTENSIONS]),
+  git: z
+    .object({
+      remote: z.string().default(''),
+      branch: z.string().min(1).default('master'),
+      ssh_key_path: z.string().default('/data/config/deploy_key'),
+    })
+    .default({}),
+  // >= 1 agent required.
+  agents: z.array(AgentSchema).min(1),
+});
+
+export type Config = z.infer<typeof ConfigSchema>;
+export type Agent = z.infer<typeof AgentSchema>;
+
+/** First zod issue rendered as `path: message` (or just `message` at the root). */
+function firstIssue(err: z.ZodError): string {
+  const issue = err.issues[0];
+  if (!issue) return 'invalid config';
+  const loc = issue.path.join('.');
+  return loc ? `${loc}: ${issue.message}` : issue.message;
+}
+
+/**
+ * Load + validate config from `path`. Throws ConfigError on: unreadable file,
+ * malformed YAML, or schema violation. Never calls process.exit — the caller
+ * (main.ts) owns the exit-1 behavior.
+ */
+export function loadConfig(path: string): Config {
+  let raw: string;
+  try {
+    raw = readFileSync(path, 'utf8');
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    throw new ConfigError(path, `cannot read file: ${msg}`);
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = parseYaml(raw);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    throw new ConfigError(path, `invalid YAML: ${msg}`);
+  }
+
+  const result = ConfigSchema.safeParse(parsed);
+  if (!result.success) {
+    throw new ConfigError(path, firstIssue(result.error));
+  }
+  return result.data;
+}

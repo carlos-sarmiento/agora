@@ -1,0 +1,253 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { loadConfig, ConfigError } from '../src/config.js';
+
+let dir: string;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'artifacts-config-'));
+});
+
+afterEach(() => {
+  rmSync(dir, { recursive: true, force: true });
+});
+
+function writeConfig(yaml: string): string {
+  const p = join(dir, 'artifacts.yaml');
+  writeFileSync(p, yaml, 'utf8');
+  return p;
+}
+
+const HAPPY = `
+base_url: http://localhost:8700
+port: 8700
+data_dir: /data
+default_ttl_days: 7
+max_ttl_days: 30
+staging_claim_minutes: 30
+max_inline_mb: 50
+max_upload_mb: 1024
+allowed_extensions: [md, txt, html, css, js, json, csv, png, jpg, jpeg, gif,
+                     webp, svg, mp4, webm, mp3, wav, pdf, zip, ico, woff, woff2]
+git:
+  remote: ""
+  branch: master
+  ssh_key_path: /data/config/deploy_key
+agents:
+  - name: example-agent
+    token: plaintext-token-0123456789
+`;
+
+describe('loadConfig happy path', () => {
+  it('parses the shipped example defaults', () => {
+    const cfg = loadConfig(writeConfig(HAPPY));
+    expect(cfg.base_url).toBe('http://localhost:8700');
+    expect(cfg.port).toBe(8700);
+    expect(cfg.data_dir).toBe('/data');
+    expect(cfg.default_ttl_days).toBe(7);
+    expect(cfg.max_ttl_days).toBe(30);
+    expect(cfg.staging_claim_minutes).toBe(30);
+    expect(cfg.max_inline_mb).toBe(50);
+    expect(cfg.max_upload_mb).toBe(1024);
+    expect(cfg.allowed_extensions).toContain('woff2');
+    expect(cfg.git.remote).toBe('');
+    expect(cfg.git.branch).toBe('master');
+    expect(cfg.git.ssh_key_path).toBe('/data/config/deploy_key');
+    expect(cfg.agents).toHaveLength(1);
+    expect(cfg.agents[0]!.name).toBe('example-agent');
+    expect(cfg.agents[0]!.token).toBe('plaintext-token-0123456789');
+  });
+
+  it('applies defaults when optional keys are omitted', () => {
+    const cfg = loadConfig(
+      writeConfig(`
+base_url: http://example.test
+agents:
+  - name: a
+    token: aaaaaaaaaaaaaaaaaaaa
+`),
+    );
+    expect(cfg.port).toBe(8700);
+    expect(cfg.data_dir).toBe('/data');
+    expect(cfg.default_ttl_days).toBe(7);
+    expect(cfg.max_ttl_days).toBe(30);
+    expect(cfg.staging_claim_minutes).toBe(30);
+    expect(cfg.max_inline_mb).toBe(50);
+    expect(cfg.max_upload_mb).toBe(1024);
+    // allowed_extensions default is the list
+    expect(cfg.allowed_extensions).toContain('md');
+    expect(cfg.git.branch).toBe('master');
+    expect(cfg.git.remote).toBe('');
+  });
+
+  it('strips a trailing slash from base_url', () => {
+    const cfg = loadConfig(
+      writeConfig(`
+base_url: http://example.test:9000/
+agents:
+  - name: a
+    token: aaaaaaaaaaaaaaaaaaaa
+`),
+    );
+    expect(cfg.base_url).toBe('http://example.test:9000');
+  });
+
+  it('strips only one trailing slash worth (leaves inner path)', () => {
+    const cfg = loadConfig(
+      writeConfig(`
+base_url: http://example.test/prefix/
+agents:
+  - name: a
+    token: aaaaaaaaaaaaaaaaaaaa
+`),
+    );
+    expect(cfg.base_url).toBe('http://example.test/prefix');
+  });
+});
+
+describe('loadConfig invalid cases (-> ConfigError)', () => {
+  it('missing base_url throws ConfigError', () => {
+    expect(() =>
+      loadConfig(
+        writeConfig(`
+agents:
+  - name: a
+    token: aaaaaaaaaaaaaaaaaaaa
+`),
+      ),
+    ).toThrow(ConfigError);
+  });
+
+  it('short token (<16 chars) throws ConfigError', () => {
+    expect(() =>
+      loadConfig(
+        writeConfig(`
+base_url: http://example.test
+agents:
+  - name: a
+    token: shorttoken
+`),
+      ),
+    ).toThrow(ConfigError);
+  });
+
+  it('token exactly 16 chars is accepted (boundary)', () => {
+    const cfg = loadConfig(
+      writeConfig(`
+base_url: http://example.test
+agents:
+  - name: a
+    token: '0123456789abcdef'
+`),
+    );
+    expect(cfg.agents[0]!.token).toHaveLength(16);
+  });
+
+  it('bad extension list (not an array of strings) throws ConfigError', () => {
+    expect(() =>
+      loadConfig(
+        writeConfig(`
+base_url: http://example.test
+allowed_extensions: "md,txt,png"
+agents:
+  - name: a
+    token: aaaaaaaaaaaaaaaaaaaa
+`),
+      ),
+    ).toThrow(ConfigError);
+  });
+
+  it('default_ttl_days out of range (0) throws ConfigError', () => {
+    expect(() =>
+      loadConfig(
+        writeConfig(`
+base_url: http://example.test
+default_ttl_days: 0
+agents:
+  - name: a
+    token: aaaaaaaaaaaaaaaaaaaa
+`),
+      ),
+    ).toThrow(ConfigError);
+  });
+
+  it('default_ttl_days out of range (31) throws ConfigError', () => {
+    expect(() =>
+      loadConfig(
+        writeConfig(`
+base_url: http://example.test
+default_ttl_days: 31
+agents:
+  - name: a
+    token: aaaaaaaaaaaaaaaaaaaa
+`),
+      ),
+    ).toThrow(ConfigError);
+  });
+
+  it('max_ttl_days out of range (31) throws ConfigError', () => {
+    expect(() =>
+      loadConfig(
+        writeConfig(`
+base_url: http://example.test
+max_ttl_days: 31
+agents:
+  - name: a
+    token: aaaaaaaaaaaaaaaaaaaa
+`),
+      ),
+    ).toThrow(ConfigError);
+  });
+
+  it('staging_claim_minutes must be > 0', () => {
+    expect(() =>
+      loadConfig(
+        writeConfig(`
+base_url: http://example.test
+staging_claim_minutes: 0
+agents:
+  - name: a
+    token: aaaaaaaaaaaaaaaaaaaa
+`),
+      ),
+    ).toThrow(ConfigError);
+  });
+
+  it('zero agents throws ConfigError (>=1 required)', () => {
+    expect(() =>
+      loadConfig(
+        writeConfig(`
+base_url: http://example.test
+agents: []
+`),
+      ),
+    ).toThrow(ConfigError);
+  });
+
+  it('missing config file throws ConfigError', () => {
+    expect(() => loadConfig(join(dir, 'does-not-exist.yaml'))).toThrow(ConfigError);
+  });
+
+  it('malformed YAML throws ConfigError', () => {
+    expect(() => loadConfig(writeConfig('base_url: [unclosed'))).toThrow(ConfigError);
+  });
+
+  it('ConfigError message includes the path and an issue', () => {
+    const p = writeConfig(`
+agents:
+  - name: a
+    token: aaaaaaaaaaaaaaaaaaaa
+`);
+    try {
+      loadConfig(p);
+      expect.unreachable('should have thrown');
+    } catch (e) {
+      expect(e).toBeInstanceOf(ConfigError);
+      const err = e as ConfigError;
+      expect(err.path).toBe(p);
+      expect(err.issue.length).toBeGreaterThan(0);
+    }
+  });
+});
