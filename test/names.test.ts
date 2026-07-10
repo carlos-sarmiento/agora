@@ -74,14 +74,33 @@ describe('validateName / validateProject', () => {
     expect(validateProject(normalizeName(p))).toBe(false);
   });
 
-  it.each(reserved)('reserved name %j is still allowed as an artifact NAME', (n) => {
-    // Reserved set only constrains projects, not names — as long as base rules pass.
-    // '.index' and 'favicon.ico' begin with '.' / are fine char-wise; '.index' starts
-    // with '.', which fails the [a-z0-9] leading-char rule, so it is name-invalid too.
-    const normalized = normalizeName(n);
-    const baseValid = validateName(normalized);
-    // validateName does NOT consult the reserved set.
-    expect(validateName(normalized)).toBe(baseValid);
+  // validateName does NOT consult the reserved set — a reserved word is a valid
+  // artifact NAME iff it passes the base regex. Pin each reserved word's actual
+  // validateName result AND its (rejected) validateProject result directly.
+  it.each([
+    // [reserved word, valid as a name?] — name validity is purely the base rule.
+    ['assets', true],
+    ['upload', true],
+    ['mcp', true],
+    ['healthz', true],
+    ['raw', true],
+    ['api', true],
+    ['favicon.ico', true], // starts with a letter, no `..`, no trailing dot
+    ['robots.txt', true], // ditto
+    ['.index', false], // leading dot fails the [a-z0-9] first-char rule
+  ] as Array<[string, boolean]>)(
+    'reserved word %j: validateName === %s, validateProject === false',
+    (word, nameValid) => {
+      expect(validateName(word)).toBe(nameValid);
+      // Always rejected as a PROJECT regardless of base validity (reserved set).
+      expect(validateProject(word)).toBe(false);
+    },
+  );
+
+  // The distinction is real: favicon.ico is a legal name but an illegal project.
+  it('favicon.ico is a valid name but a reserved (invalid) project', () => {
+    expect(validateName('favicon.ico')).toBe(true);
+    expect(validateProject('favicon.ico')).toBe(false);
   });
 });
 

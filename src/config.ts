@@ -20,41 +20,53 @@ export class ConfigError extends Error {
   }
 }
 
-const AgentSchema = z.object({
-  name: z.string().min(1),
-  // Plaintext bearer token, >= 16 chars enforced.
-  token: z.string().min(16),
-});
+const AgentSchema = z
+  .object({
+    name: z.string().min(1),
+    // Plaintext bearer token, >= 16 chars enforced.
+    token: z.string().min(16),
+  })
+  .strict();
 
 // exhaustive schema. Defaults applied by zod. ttl bounds (1..30) are on the
 // CONFIG values themselves per comments — this is distinct from per-artifact
 // ttl_days validation, which lives in a handler, not here.
-const ConfigSchema = z.object({
-  base_url: z
-    .string()
-    .min(1)
-    // strip exactly one trailing slash; keep inner path segments.
-    .transform((s) => s.replace(/\/$/, '')),
-  port: z.number().int().positive().default(8700),
-  data_dir: z.string().min(1).default('/data'),
-  default_ttl_days: z.number().int().min(1).max(30).default(7),
-  max_ttl_days: z.number().int().min(1).max(30).default(30),
-  staging_claim_minutes: z.number().int().positive().default(30),
-  max_inline_mb: z.number().int().positive().default(50),
-  max_upload_mb: z.number().int().positive().default(1024),
-  allowed_extensions: z
-    .array(z.string().min(1))
-    .default([...DEFAULT_ALLOWED_EXTENSIONS]),
-  git: z
-    .object({
-      remote: z.string().default(''),
-      branch: z.string().min(1).default('master'),
-      ssh_key_path: z.string().default('/data/config/deploy_key'),
-    })
-    .default({}),
-  // >= 1 agent required.
-  agents: z.array(AgentSchema).min(1),
-});
+const ConfigSchema = z
+  .object({
+    base_url: z
+      .string()
+      .min(1)
+      // strip exactly one trailing slash; keep inner path segments.
+      .transform((s) => s.replace(/\/$/, '')),
+    port: z.number().int().positive().default(8700),
+    data_dir: z.string().min(1).default('/data'),
+    default_ttl_days: z.number().int().min(1).max(30).default(7),
+    max_ttl_days: z.number().int().min(1).max(30).default(30),
+    staging_claim_minutes: z.number().int().positive().default(30),
+    max_inline_mb: z.number().int().positive().default(50),
+    max_upload_mb: z.number().int().positive().default(1024),
+    // Non-empty; config REPLACES (not merges) the default whitelist.
+    allowed_extensions: z
+      .array(z.string().min(1))
+      .min(1)
+      .default([...DEFAULT_ALLOWED_EXTENSIONS]),
+    git: z
+      .object({
+        remote: z.string().default(''),
+        branch: z.string().min(1).default('master'),
+        ssh_key_path: z.string().default('/data/config/deploy_key'),
+      })
+      .strict()
+      .default({}),
+    // >= 1 agent required.
+    agents: z.array(AgentSchema).min(1),
+  })
+  .strict()
+  // A default TTL above the max would make every default-TTL publish invalid.
+  .refine((c) => c.default_ttl_days <= c.max_ttl_days, {
+    path: ['default_ttl_days'],
+    message: 'default_ttl_days must be <= max_ttl_days',
+  });
 
 export type Config = z.infer<typeof ConfigSchema>;
 export type Agent = z.infer<typeof AgentSchema>;

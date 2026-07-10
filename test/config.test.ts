@@ -226,6 +226,116 @@ agents: []
     ).toThrow(ConfigError);
   });
 
+  it('empty allowed_extensions throws ConfigError (I1)', () => {
+    expect(() =>
+      loadConfig(
+        writeConfig(`
+base_url: http://example.test
+allowed_extensions: []
+agents:
+  - name: a
+    token: aaaaaaaaaaaaaaaaaaaa
+`),
+      ),
+    ).toThrow(ConfigError);
+  });
+
+  it('default_ttl_days > max_ttl_days throws ConfigError (I2)', () => {
+    // Both individually in range (1..30) but the cross-field invariant is violated.
+    let caught: ConfigError | undefined;
+    try {
+      loadConfig(
+        writeConfig(`
+base_url: http://example.test
+default_ttl_days: 20
+max_ttl_days: 10
+agents:
+  - name: a
+    token: aaaaaaaaaaaaaaaaaaaa
+`),
+      );
+    } catch (e) {
+      caught = e as ConfigError;
+    }
+    expect(caught).toBeInstanceOf(ConfigError);
+    expect(caught!.issue).toContain('default_ttl_days');
+    expect(caught!.issue).toContain('max_ttl_days');
+  });
+
+  it('default_ttl_days == max_ttl_days is accepted (boundary, I2)', () => {
+    const cfg = loadConfig(
+      writeConfig(`
+base_url: http://example.test
+default_ttl_days: 15
+max_ttl_days: 15
+agents:
+  - name: a
+    token: aaaaaaaaaaaaaaaaaaaa
+`),
+    );
+    expect(cfg.default_ttl_days).toBe(15);
+    expect(cfg.max_ttl_days).toBe(15);
+  });
+
+  it('unknown top-level key throws ConfigError naming the key (I4)', () => {
+    let caught: ConfigError | undefined;
+    try {
+      loadConfig(
+        writeConfig(`
+base_url: http://example.test
+bogus_key: 1
+agents:
+  - name: a
+    token: aaaaaaaaaaaaaaaaaaaa
+`),
+      );
+    } catch (e) {
+      caught = e as ConfigError;
+    }
+    expect(caught).toBeInstanceOf(ConfigError);
+    expect(caught!.issue).toContain('bogus_key');
+  });
+
+  it('unknown nested git key throws ConfigError naming the key (I4)', () => {
+    let caught: ConfigError | undefined;
+    try {
+      loadConfig(
+        writeConfig(`
+base_url: http://example.test
+git:
+  branch: master
+  typo_key: x
+agents:
+  - name: a
+    token: aaaaaaaaaaaaaaaaaaaa
+`),
+      );
+    } catch (e) {
+      caught = e as ConfigError;
+    }
+    expect(caught).toBeInstanceOf(ConfigError);
+    expect(caught!.issue).toContain('typo_key');
+  });
+
+  it('unknown agent key throws ConfigError naming the key (I4)', () => {
+    let caught: ConfigError | undefined;
+    try {
+      loadConfig(
+        writeConfig(`
+base_url: http://example.test
+agents:
+  - name: a
+    token: aaaaaaaaaaaaaaaaaaaa
+    extra: nope
+`),
+      );
+    } catch (e) {
+      caught = e as ConfigError;
+    }
+    expect(caught).toBeInstanceOf(ConfigError);
+    expect(caught!.issue).toContain('extra');
+  });
+
   it('missing config file throws ConfigError', () => {
     expect(() => loadConfig(join(dir, 'does-not-exist.yaml'))).toThrow(ConfigError);
   });
