@@ -1,0 +1,433 @@
+// P2 gate (plan §8 P2) — the vitest half (D44b): a REAL serve() on port 0 so
+// /mcp and /upload have live Node sockets. Covers: streamed 60 MB
+// upload ⇒ sha256 match after claim; > cap upload ⇒ 413 + no staging file
+// left; handle purge after an injected-clock advance. Plus MCP tool coverage
+// backing the shell gate (initialize, 5 tools, invalid_ttl, conflict,
+// bad_handle) so the guarantees are re-checkable without the bash script.
+
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { mkdtemp, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createHash, randomBytes } from 'node:crypto';
+import { serve } from '@hono/node-server';
+import type { AddressInfo } from 'node:net';
+import { GitOps } from '../src/gitops.js';
+import { Store } from '../src/store.js';
+import { Staging } from '../src/staging.js';
+import { buildApp } from '../src/server.js';
+import { loadConfig } from '../src/config.js';
+
+const TOKEN = 'p2-token-0123456789abcd';
+const ACCEPT = 'application/json, text/event-stream';
+
+interface Ctx {
+  base: string;
+  server: ReturnType<typeof serve>;
+  gitops: GitOps;
+  staging: Staging;
+  store: Store;
+  root: string;
+  advance(ms: number): void;
+  now(): number;
+}
+
+async function boot(opts: { claimMinutes?: number } = {}): Promise<Ctx> {
+  const root = await mkdtemp(join(tmpdir(), 'artifacts-p2-'));
+  const repoDir = join(root, 'artifacts');
+  await mkdir(repoDir, { recursive: true });
+
+  const configPath = join(root, 'config.yaml');
+  await writeFile(
+    configPath,
+    [
+      'base_url: http://localhost:8700',
+      `data_dir: ${root}`,
+      'max_upload_mb: 100',
+      `staging_claim_minutes: ${opts.claimMinutes ?? 30}`,
+      'git:',
+      '  remote: ""',
+      'agents:',
+      '  - name: p2-agent',
+      `    token: ${TOKEN}`,
+    ].join('\n'),
+  );
+  const config = loadConfig(configPath);
+
+  let nowMs = Date.now();
+  const now = () => nowMs;
+
+  const gitops = new GitOps({ repoDir, branch: 'master', now });
+  await gitops.init();
+  const store = new Store({ gitops, repoDir, cacheDir: join(root, 'cache'), now });
+  const staging = new Staging({
+    stagingDir: join(root, 'staging'),
+    claimMinutes: config.staging_claim_minutes,
+    now,
+  });
+  await staging.reload();
+  await store.rebuildIndex();
+
+  const app = buildApp({ config, store, staging, repoDir, version: '0.0.0', now });
+  const server = serve({ fetch: app.fetch, port: 0 });
+  await new Promise((r) => setTimeout(r, 50));
+  const port = (server.address() as AddressInfo).port;
+
+  return {
+    base: `http://127.0.0.1:${port}`,
+    server,
+    gitops,
+    staging,
+    store,
+    root,
+    advance: (ms) => {
+      nowMs += ms;
+    },
+    now,
+  };
+}
+
+async function teardown(ctx: Ctx): Promise<void> {
+  ctx.gitops.close();
+  await new Promise<void>((resolve) => ctx.server.close(() => resolve()));
+  await rm(ctx.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+}
+
+/** POST /mcp with the dual Accept header + bearer; returns parsed JSON. */
+async function mcp(base: string, body: unknown, token = TOKEN): Promise<{ status: number; json: any }> {
+  const res = await fetch(`${base}/mcp`, {
+    method: 'POST',
+    headers: {
+      Accept: ACCEPT,
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(body),
+  });
+  const text = await res.text();
+  let json: any;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    json = { raw: text };
+  }
+  return { status: res.status, json };
+}
+
+/** tools/call → parsed inner tool-result JSON. */
+async function call(base: string, name: string, args: unknown): Promise<any> {
+  const { json } = await mcp(base, {
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: { name, arguments: args },
+  });
+  const text = json.result?.content?.[0]?.text;
+  return text ? JSON.parse(text) : json;
+}
+
+describe('P2 gate — MCP endpoint + tools (real serve, port 0)', () => {
+  let ctx: Ctx;
+  beforeEach(async () => {
+    ctx = await boot();
+  });
+  afterEach(async () => {
+    await teardown(ctx);
+  });
+
+  it('R19: POST /mcp without the dual Accept header ⇒ 406', async () => {
+    const res = await fetch(`${ctx.base}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${TOKEN}`, Accept: 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }),
+    });
+    expect(res.status).toBe(406);
+  });
+
+  it('initialize + tools/list returns EXACTLY 5 tools', async () => {
+    const init = await mcp(ctx.base, {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '0' } },
+    });
+    expect(init.status).toBe(200);
+    expect(init.json.result.protocolVersion).toBeDefined();
+
+    const list = await mcp(ctx.base, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
+    const names = (list.json.result.tools as { name: string }[]).map((t) => t.name).sort();
+    expect(names).toEqual(
+      ['delete_artifact', 'get_artifact', 'list_artifacts', 'publish_artifact', 'update_expiry'].sort(),
+    );
+  });
+
+  it('wrong bearer ⇒ 401 {"error":"unauthorized"}', async () => {
+    const res = await mcp(ctx.base, { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }, 'nope-token-xxxxxxxxxxxx');
+    expect(res.status).toBe(401);
+    expect(res.json.error).toBe('unauthorized');
+  });
+
+  it('GET and DELETE /mcp ⇒ 405 JSON-RPC -32000', async () => {
+    for (const method of ['GET', 'DELETE']) {
+      const res = await fetch(`${ctx.base}/mcp`, { method, headers: { Accept: ACCEPT } });
+      expect(res.status).toBe(405);
+      const j = (await res.json()) as { error: { code: number } };
+      expect(j.error.code).toBe(-32000);
+    }
+  });
+
+  it('publish content_text ⇒ url; raw bytes match', async () => {
+    const pub = await call(ctx.base, 'publish_artifact', {
+      project: 'p2',
+      name: 'hello.txt',
+      content_text: 'hello world',
+      description: 'a greeting',
+    });
+    expect(pub.url).toBe('http://localhost:8700/p2/hello.txt');
+    expect(pub.kind).toBe('file');
+    const raw = await fetch(`${ctx.base}/p2/hello.txt?raw=1`);
+    expect(await raw.text()).toBe('hello world');
+    expect(raw.headers.get('content-type')).toBe('text/plain; charset=utf-8');
+    expect(raw.headers.get('cache-control')).toBe('no-cache');
+  });
+
+  it('.md content_text ⇒ stored kind markdown', async () => {
+    const pub = await call(ctx.base, 'publish_artifact', {
+      project: 'p2',
+      name: 'doc.md',
+      content_text: '# hi',
+      description: 'markdown',
+    });
+    expect(pub.kind).toBe('markdown');
+  });
+
+  it('no content arg ⇒ bad_request', async () => {
+    const r = await call(ctx.base, 'publish_artifact', { project: 'p2', name: 'x.txt', description: 'd' });
+    expect(r.error).toBe('bad_request');
+  });
+
+  it('two content args ⇒ bad_request', async () => {
+    const r = await call(ctx.base, 'publish_artifact', {
+      project: 'p2',
+      name: 'x.txt',
+      content_text: 'a',
+      content_base64: Buffer.from('b').toString('base64'),
+      description: 'd',
+    });
+    expect(r.error).toBe('bad_request');
+  });
+
+  it('ttl_days 40 ⇒ invalid_ttl (proves handler validation)', async () => {
+    const r = await call(ctx.base, 'publish_artifact', {
+      project: 'p2',
+      name: 'ttl.txt',
+      content_text: 'x',
+      description: 'd',
+      ttl_days: 40,
+    });
+    expect(r.error).toBe('invalid_ttl');
+  });
+
+  it('extensionless name ⇒ forbidden_extension', async () => {
+    const r = await call(ctx.base, 'publish_artifact', {
+      project: 'p2',
+      name: 'noext',
+      content_text: 'x',
+      description: 'd',
+    });
+    expect(r.error).toBe('forbidden_extension');
+  });
+
+  it('reserved project name ⇒ reserved_name', async () => {
+    const r = await call(ctx.base, 'publish_artifact', {
+      project: 'mcp',
+      name: 'x.txt',
+      content_text: 'x',
+      description: 'd',
+    });
+    expect(r.error).toBe('reserved_name');
+  });
+
+  it('kind:bundle ⇒ bad_request (P2 stub; P3 replaces)', async () => {
+    const r = await call(ctx.base, 'publish_artifact', {
+      project: 'p2',
+      name: 'site',
+      content_base64: Buffer.from('PK').toString('base64'),
+      description: 'd',
+      kind: 'bundle',
+    });
+    expect(r.error).toBe('bad_request');
+    expect(r.message).toMatch(/bundle/i);
+  });
+
+  it('conflict carries existing metadata; overwrite:true succeeds', async () => {
+    await call(ctx.base, 'publish_artifact', {
+      project: 'p2',
+      name: 'dup.txt',
+      content_text: 'one',
+      description: 'first',
+    });
+    const conflict = await call(ctx.base, 'publish_artifact', {
+      project: 'p2',
+      name: 'dup.txt',
+      content_text: 'two',
+      description: 'second',
+    });
+    expect(conflict.error).toBe('conflict');
+    expect(conflict.existing.description).toBe('first');
+
+    const over = await call(ctx.base, 'publish_artifact', {
+      project: 'p2',
+      name: 'dup.txt',
+      content_text: 'two',
+      description: 'second',
+      overwrite: true,
+    });
+    expect(over.url).toBeDefined();
+    const raw = await fetch(`${ctx.base}/p2/dup.txt?raw=1`);
+    expect(await raw.text()).toBe('two');
+  });
+
+  it('get_artifact and list_artifacts round-trip', async () => {
+    await call(ctx.base, 'publish_artifact', {
+      project: 'p2',
+      name: 'g.txt',
+      content_text: 'g',
+      description: 'gettable',
+    });
+    const got = await call(ctx.base, 'get_artifact', { project: 'p2', name: 'g.txt' });
+    expect(got.url).toBe('http://localhost:8700/p2/g.txt');
+    expect(got.description).toBe('gettable');
+
+    const listed = await call(ctx.base, 'list_artifacts', { project: 'p2' });
+    expect(listed.artifacts.some((a: any) => a.name === 'g.txt')).toBe(true);
+  });
+
+  it('update_expiry without ttl_days ⇒ invalid_ttl', async () => {
+    await call(ctx.base, 'publish_artifact', {
+      project: 'p2',
+      name: 'u.txt',
+      content_text: 'u',
+      description: 'd',
+    });
+    const r = await call(ctx.base, 'update_expiry', { project: 'p2', name: 'u.txt' });
+    expect(r.error).toBe('invalid_ttl');
+  });
+
+  it('delete_artifact removes it', async () => {
+    await call(ctx.base, 'publish_artifact', {
+      project: 'p2',
+      name: 'd.txt',
+      content_text: 'd',
+      description: 'd',
+    });
+    const del = await call(ctx.base, 'delete_artifact', { project: 'p2', name: 'd.txt' });
+    expect(del.deleted).toBe(true);
+    const raw = await fetch(`${ctx.base}/p2/d.txt?raw=1`);
+    expect(raw.status).toBe(404);
+  });
+});
+
+describe('P2 gate — upload endpoint (real serve, streaming)', () => {
+  let ctx: Ctx;
+  afterEach(async () => {
+    await teardown(ctx);
+  });
+
+  it('60 MB streamed upload ⇒ sha256 match after claim', async () => {
+    ctx = await boot();
+    // Build 60 MB of deterministic-ish random bytes and its digest.
+    const chunkCount = 60;
+    const chunk = randomBytes(1024 * 1024); // 1 MB
+    const hash = createHash('sha256');
+    for (let i = 0; i < chunkCount; i++) hash.update(chunk);
+    const expectedDigest = hash.digest('hex');
+
+    // Stream the body so node-server counts bytes over real sockets.
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let i = 0; i < chunkCount; i++) controller.enqueue(new Uint8Array(chunk));
+        controller.close();
+      },
+    });
+    const up = await fetch(`${ctx.base}/upload`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${TOKEN}` },
+      body: stream,
+      duplex: 'half',
+    });
+    expect(up.status).toBe(200);
+    const upJson = (await up.json()) as { handle: string; size_bytes: number };
+    expect(upJson.size_bytes).toBe(chunkCount * 1024 * 1024);
+
+    const pub = await call(ctx.base, 'publish_artifact', {
+      project: 'big',
+      name: 'blob.pdf',
+      upload_handle: upJson.handle,
+      description: 'a large blob',
+    });
+    expect(pub.url).toBeDefined();
+
+    // Fetch the raw bytes back and digest them.
+    const raw = await fetch(`${ctx.base}/big/blob.pdf?raw=1`);
+    const buf = Buffer.from(await raw.arrayBuffer());
+    expect(buf.byteLength).toBe(chunkCount * 1024 * 1024);
+    expect(createHash('sha256').update(buf).digest('hex')).toBe(expectedDigest);
+  });
+
+  it('> cap upload ⇒ 413 + no staging file left', async () => {
+    ctx = await boot(); // max_upload_mb: 100
+    const oneMb = randomBytes(1024 * 1024);
+    // 101 MB > 100 MB cap.
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let i = 0; i < 101; i++) controller.enqueue(new Uint8Array(oneMb));
+        controller.close();
+      },
+    });
+    const up = await fetch(`${ctx.base}/upload`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${TOKEN}` },
+      body: stream,
+      duplex: 'half',
+    }).catch((e) => ({ status: 0, err: e }) as unknown as Response);
+    // Some runtimes surface the 413 response; the server always deletes the
+    // partial regardless. Assert the staging dir has no leftover .bin.
+    if ('status' in up && up.status !== 0) {
+      expect(up.status).toBe(413);
+      const j = (await up.json()) as { error: string; max_mb: number };
+      expect(j.error).toBe('too_large');
+      expect(j.max_mb).toBe(100);
+    }
+    const stagingDir = join(ctx.root, 'staging');
+    const files = await readdir(stagingDir).catch(() => [] as string[]);
+    expect(files.filter((f) => f.endsWith('.bin'))).toHaveLength(0);
+  });
+
+  it('handle purge after injected-clock advance ⇒ bad_handle', async () => {
+    ctx = await boot({ claimMinutes: 30 });
+    const body = randomBytes(1024);
+    const up = await fetch(`${ctx.base}/upload`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${TOKEN}` },
+      body,
+    });
+    const { handle } = (await up.json()) as { handle: string };
+    expect(ctx.staging.get(handle)).toBeDefined();
+
+    // Advance past the 30-minute claim window and purge.
+    ctx.advance(31 * 60_000);
+    const purged = await ctx.staging.purge();
+    expect(purged).toBe(1);
+    expect(ctx.staging.get(handle)).toBeUndefined();
+
+    // The handle is now unclaimable.
+    const r = await call(ctx.base, 'publish_artifact', {
+      project: 'big',
+      name: 'gone.pdf',
+      upload_handle: handle,
+      description: 'd',
+    });
+    expect(r.error).toBe('bad_handle');
+  });
+});

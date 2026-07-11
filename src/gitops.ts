@@ -52,10 +52,25 @@ export class GitOps {
     this.backoffBaseMs = opts.backoffBaseMs ?? 30_000;
     this.now = opts.now ?? (() => Date.now());
     mkdirSync(this.repoDir, { recursive: true });
-    this.git = simpleGit({ baseDir: this.repoDir });
+    // GIT_SSH_COMMAND is only honored when set on the spawn env, and simple-git
+    // REPLACES (does not merge) process.env when a custom env is set — so we
+    // must spread process.env to keep PATH/HOME etc. Two consequences of the
+    // simple-git 3.x block-unsafe-operations plugin (P2 integration finding,
+    // D42): (1) it rejects an SSH command env var unless allowUnsafeSshCommand
+    // is enabled — legitimate here, the key path is operator config, not agent
+    // input; (2) it rejects inherited interactive vars (EDITOR/VISUAL/
+    // SSH_ASKPASS). A non-interactive service must never launch those anyway,
+    // so we strip them and force non-interactive git. When no key is set we
+    // leave the ambient env untouched (git inherits process.env directly).
+    this.git = opts.sshKeyPath
+      ? simpleGit({ baseDir: this.repoDir, unsafe: { allowUnsafeSshCommand: true } })
+      : simpleGit({ baseDir: this.repoDir });
     if (opts.sshKeyPath) {
+      const { EDITOR: _e, VISUAL: _v, GIT_EDITOR: _ge, SSH_ASKPASS: _sa, GIT_ASKPASS: _ga, ...clean } =
+        process.env;
       this.git.env({
-        ...process.env,
+        ...clean,
+        GIT_TERMINAL_PROMPT: '0',
         GIT_SSH_COMMAND: `ssh -i ${opts.sshKeyPath} -o StrictHostKeyChecking=accept-new`,
       });
     }
