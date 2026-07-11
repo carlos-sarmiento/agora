@@ -373,7 +373,7 @@ describe('P2 gate — upload endpoint (real serve, streaming)', () => {
     const buf = Buffer.from(await raw.arrayBuffer());
     expect(buf.byteLength).toBe(chunkCount * 1024 * 1024);
     expect(createHash('sha256').update(buf).digest('hex')).toBe(expectedDigest);
-  });
+  }, 30_000); // moves 60 MB over real sockets; ~2.4s warm but drifts past the 5s default cold.
 
   it('> cap upload ⇒ 413 + no staging file left', async () => {
     ctx = await boot(); // max_upload_mb: 100
@@ -402,7 +402,7 @@ describe('P2 gate — upload endpoint (real serve, streaming)', () => {
     const stagingDir = join(ctx.root, 'staging');
     const files = await readdir(stagingDir).catch(() => [] as string[]);
     expect(files.filter((f) => f.endsWith('.bin'))).toHaveLength(0);
-  });
+  }, 30_000); // streams 101 MB to trip the cap; ~1.3s warm but drifts cold.
 
   it('handle purge after injected-clock advance ⇒ bad_handle', async () => {
     ctx = await boot({ claimMinutes: 30 });
