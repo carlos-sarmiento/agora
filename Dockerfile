@@ -24,8 +24,9 @@ COPY --from=build /app/dist ./dist
 COPY public ./public
 # COPY preserves build-context file modes; a CI checkout with a restrictive
 # umask produces root-only files that an arbitrary --user (D-any-UID) can't
-# read. Normalize: world-readable, dirs traversable.
-RUN chmod -R a+rX /app
+# read. Normalize the COPY'd paths only — node_modules is created in-image by
+# npm ci and already world-readable; chmodding it would bloat a whole layer.
+RUN chmod -R a+rX dist public package.json package-lock.json
 VOLUME /data
 EXPOSE 8700
 CMD ["node", "dist/main.js"]
