@@ -16,7 +16,6 @@
   },
   "dependencies": {
     "@hono/node-server": "^2.0.8",
-    "@mdit/plugin-alert": "^1.0.1",
     "@mdit/plugin-tasklist": "^1.0.1",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "@shikijs/markdown-it": "^4.3.1",

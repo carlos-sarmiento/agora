@@ -52,8 +52,8 @@ export interface RenderResult {
  * GitHub alert callouts (fallback). The capture confirmed
  * `@mdit/plugin-alert` works but emits `markdown-alert-*` classes with a
  * built-in title; pin the classes to `callout callout-{type}` with an
- * icon-less bold label line, so we use the sanctioned fallback rule to match
- * the pin exactly.
+ * icon-less bold label line, so we ship the sanctioned fallback rule below to
+ * match the pin exactly and do NOT depend on the plugin.
  *
  * A core rule (after `block`) scans for blockquotes whose first inline line is
  * `[!TYPE]`, strips the marker, and rewrites the wrapping blockquote tokens
@@ -227,10 +227,28 @@ function extractToc(tokens: ReturnType<MarkdownIt['parse']>): TocEntry[] | null 
     const id = t.attrGet('id');
     if (id === null) continue;
     const inline = tokens[i + 1];
-    const text = inline && inline.type === 'inline' ? inline.content : '';
+    const text = inline && inline.type === 'inline' ? tocText(inline) : '';
     entries.push({ level, id, text });
   }
   return entries.length >= 3 ? entries : null;
+}
+
+/**
+ * Plain-text of a heading's inline token for the TOC label. Uses the rendered
+ * TEXT of the children (`text`/`code_inline` leaf content), NOT the raw
+ * `inline.content`, so `## Heading *emphasis*` shows "Heading emphasis" in the
+ * TOC rather than the literal asterisks. Children exist here because
+ * `extractToc` runs on a fully-tokenized `md.parse()` tree (unlike the callout
+ * core rule, which runs before inline tokenization).
+ */
+function tocText(inline: ReturnType<MarkdownIt['parse']>[number]): string {
+  const children = inline.children;
+  if (!children) return inline.content;
+  let out = '';
+  for (const child of children) {
+    if (child.type === 'text' || child.type === 'code_inline') out += child.content;
+  }
+  return out;
 }
 
 // ---- Render cache ---------------------------------------------------

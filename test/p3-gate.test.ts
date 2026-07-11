@@ -207,6 +207,23 @@ describe('P3 gate — bundle publish + zip safety', () => {
     expect(css.headers.get('content-type')).toBe('text/css; charset=utf-8');
   });
 
+  it('quote-name: a bundle entry with a `"` in its name gets a sanitized Content-Disposition (no header injection)', async () => {
+    // The entry `a"b.html` is served verbatim; without sanitizing, its `"` would
+    // break out of the quoted-string in `filename="…"`. The subpath is
+    // percent-encoded so decodeURIComponent recovers the real on-disk name.
+    const r = await publishBundle(ctx.base, 'proj', 'q', 'quote-name.zip');
+    expect(r.error).toBeUndefined();
+
+    const res = await fetch(`${ctx.base}/proj/q/a%22b.html`);
+    expect(res.status).toBe(200);
+    const cd = res.headers.get('content-disposition') ?? '';
+    // The inner `"` is backslash-escaped (RFC 6266 quoted-string), so the value
+    // is well-formed — `inline; filename="a\"b.html"` — with the only unescaped
+    // quotes being the two delimiters. An unsanitized `a"b.html` would have
+    // produced `filename="a"b.html"`, splitting the quoted-string.
+    expect(cd).toBe('inline; filename="a\\"b.html"');
+  });
+
   it('ok-site: ?raw=1 at the bundle root ⇒ 404, checked BEFORE the redirect (rev-3)', async () => {
     await publishBundle(ctx.base, 'proj', 'site', 'ok-site.zip');
     const res = await fetch(`${ctx.base}/proj/site?raw=1`, { redirect: 'manual' });

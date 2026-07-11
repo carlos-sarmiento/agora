@@ -216,6 +216,28 @@ describe('P4 gate — TOC', () => {
       await teardown(ctx);
     }
   });
+
+  it('a heading with inline markdown renders in the TOC without markers (tocText, not raw content)', async () => {
+    const ctx = await boot();
+    try {
+      const src = await readFile(join(FIX, 'toc-emphasis.md'), 'utf8');
+      await publishText(ctx, 'toc-emphasis.md', src);
+      const { body } = await getText(ctx, '/p4/toc-emphasis.md');
+      // Scope assertions to the TOC nav — the raw markdown (with markers) also
+      // lives verbatim in the <template data-raw-src> toggle embed.
+      const navStart = body.indexOf('<nav class="toc"');
+      expect(navStart).toBeGreaterThanOrEqual(0);
+      const nav = body.slice(navStart, body.indexOf('</nav>', navStart));
+      // Emphasis markers gone: rendered text, not the literal `*Heading emphasis*`.
+      expect(nav).toContain('>Heading emphasis</a>');
+      expect(nav).not.toContain('*');
+      // Code-span markers gone too.
+      expect(nav).toContain('>Config values</a>');
+      expect(nav).not.toContain('`');
+    } finally {
+      await teardown(ctx);
+    }
+  });
 });
 
 describe('P4 gate — code viewer', () => {

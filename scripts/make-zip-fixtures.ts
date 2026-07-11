@@ -16,6 +16,8 @@
 //  - forbidden-ext.zip  index.html + x.exe (.exe not whitelisted)
 //  - no-index.zip        page.html + assets/site.css, NO index.html
 //  - empty.zip           bare end-of-central-directory record (PK\x05\x06)
+//  - quote-name.zip      index.html + an entry whose basename contains a `"`
+//                        (a"b.html) — exercises Content-Disposition sanitizing
 
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -188,6 +190,19 @@ async function main(): Promise<void> {
 
   // empty.zip — bare EOCD (PK\x05\x06). Magic bytes are not PK\x03\x04 ⇒ not_a_zip.
   await write('empty.zip', buildEmptyZip());
+
+  // quote-name.zip — a whitelisted index plus an entry whose basename contains a
+  // literal double-quote (`a"b.html`, .html is whitelisted, no slash/`..` so it
+  // survives yauzl's validateFileName and serves). Exercises the
+  // Content-Disposition filename sanitizer: served verbatim, the `"` would break
+  // out of the quoted-string in the header.
+  await write(
+    'quote-name.zip',
+    buildZip([
+      { name: 'index.html', data: INDEX_HTML },
+      { name: 'a"b.html', data: Buffer.from('<h1>quoted</h1>\n', 'utf8') },
+    ]),
+  );
 }
 
 main().catch((e: unknown) => {
