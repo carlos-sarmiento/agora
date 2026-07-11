@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# P4 gate (plan §8 P4 part b). Boots a dev server against a temp data dir,
+# publishes the kitchen-sink fixture and a plain doc via MCP, then curls the
+# viewer pages. Asserts: the <template> raw source is present on the markdown
+# page; the mermaid CDN <script> is present for the kitchen-sink page and ABSENT
+# for the plain doc. Exits non-zero on any mismatch.
+set -euo pipefail
+
+ACCEPT='application/json, text/event-stream'
+TOKEN='gate-token-0123456789abcd'
+BASE='http://127.0.0.1:8713'
+MCP="$BASE/mcp"
+
+WORK="$(mktemp -d)"
+CONFIG="$WORK/config.yaml"
+cat >"$CONFIG" <<YAML
+base_url: $BASE
+port: 8713
+data_dir: $WORK
+default_ttl_days: 7
+max_ttl_days: 30
+agents:
+  - name: gate-agent
+    token: $TOKEN
+YAML
+
+fail() { echo "GATE FAIL: $*" >&2; cleanup; exit 1; }
+pass() { echo "  ok: $*"; }
+
+SERVER_PID=""
+cleanup() {
+  [ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null || true
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+# Regenerate the buildable/harvested fixtures (gitignored).
+npx tsx scripts/make-p4-fixtures.ts >/dev/null 2>&1 || fail "fixture generation failed"
+
+# Boot the dev server.
+ARTIFACTS_CONFIG="$CONFIG" npx tsx src/main.ts >"$WORK/server.log" 2>&1 &
+SERVER_PID=$!
+
+# Wait for readiness (dashboard at /).
+for i in $(seq 1 100); do
+  if curl -s -o /dev/null "$BASE/" 2>/dev/null; then
+    break
+  fi
+  sleep 0.2
+  [ "$i" = "100" ] && fail "server did not start; log:\n$(cat "$WORK/server.log")"
+done
+
+# tools/call helper: $1 = tool name, $2 = arguments JSON object; echoes the
+# inner tool-result text.
+call() {
+  curl -s -X POST "$MCP" \
+    -H "Accept: $ACCEPT" -H "Content-Type: application/json" -H "Authorization: Bearer $TOKEN" \
+    -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$1\",\"arguments\":$2}}" \
+  | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);process.stdout.write(j.result?.content?.[0]?.text ?? "")})'
+}
+
+echo "== 1. publish kitchen-sink.md =="
+SINK_B64="$(node -e 'process.stdout.write(require("fs").readFileSync("test/fixtures/md/kitchen-sink.md").toString("base64"))')"
+PUB="$(call publish_artifact "{\"project\":\"gate\",\"name\":\"kitchen-sink.md\",\"content_base64\":\"$SINK_B64\",\"description\":\"kitchen sink\"}")"
+echo "$PUB" | grep -q '"url"' || fail "kitchen-sink publish failed: $PUB"
+pass "kitchen-sink published"
+
+echo "== 2. publish a plain doc (no mermaid) =="
+PLAIN="$(call publish_artifact '{"project":"gate","name":"plain.md","content_text":"# One\n\n## Two\n\n### Three\n\nNo diagram.","description":"plain"}')"
+echo "$PLAIN" | grep -q '"url"' || fail "plain publish failed: $PLAIN"
+pass "plain doc published"
+
+echo "== 3. kitchen-sink page: <template raw source present =="
+SINK_PAGE="$(curl -s "$BASE/gate/kitchen-sink.md")"
+echo "$SINK_PAGE" | grep -q '<template data-raw-src>' || fail "no <template raw source on kitchen-sink page"
+pass "<template raw source present"
+
+echo "== 4. kitchen-sink page: mermaid CDN script present =="
+echo "$SINK_PAGE" | grep -q 'mermaid.esm.min.mjs' || fail "mermaid CDN script missing on kitchen-sink page"
+pass "mermaid CDN present for kitchen-sink"
+
+echo "== 5. plain page: mermaid CDN script ABSENT =="
+PLAIN_PAGE="$(curl -s "$BASE/gate/plain.md")"
+if echo "$PLAIN_PAGE" | grep -q 'mermaid.esm.min.mjs'; then
+  fail "mermaid CDN script unexpectedly present on plain page"
+fi
+pass "mermaid CDN absent for plain doc"
+
+echo "== 6. kitchen-sink page: callouts + shiki dark vars rendered =="
+echo "$SINK_PAGE" | grep -q 'callout callout-note' || fail "callout-note missing"
+echo "$SINK_PAGE" | grep -q -- '--shiki-dark' || fail "shiki dark vars missing"
+pass "callouts + shiki dark vars present"
+
+echo "== 7. dashboard lists the artifact with its description =="
+DASH="$(curl -s "$BASE/")"
+echo "$DASH" | grep -q 'kitchen sink' || fail "dashboard missing description"
+pass "dashboard shows description"
+
+echo
+echo "GATE P4: ALL CHECKS PASSED"

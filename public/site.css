@@ -1,0 +1,488 @@
+/* Artifacts stylesheet — pinned decisions.
+   Light default; dark via `html.dark` (set by the inline theme script, D17). */
+
+:root {
+  --bg: #faf9f7;
+  --text: #1a1a1a;
+  --link: #0b57d0;
+  --border: rgba(127, 127, 127, 0.25);
+  --code-inline-bg: rgba(127, 127, 127, 0.12);
+  --muted: #6b6b6b;
+  --pill-bg: rgba(127, 127, 127, 0.16);
+  --pill-soon: #b3261e;
+
+  /* Callout accent colors (§6, light). */
+  --callout-note: #0b57d0;
+  --callout-tip: #146c2e;
+  --callout-important: #6d28d9;
+  --callout-warning: #b45309;
+  --callout-caution: #b3261e;
+
+  --font-body: ui-serif, 'Iowan Old Style', 'Palatino Linotype', Georgia, serif;
+  --font-ui: system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: ui-monospace, 'SFMono-Regular', 'Cascadia Mono', Menlo, monospace;
+}
+
+html.dark {
+  --bg: #101014;
+  --text: #e6e4e0;
+  --link: #8ab4f8;
+  --border: rgba(127, 127, 127, 0.25);
+  --code-inline-bg: rgba(127, 127, 127, 0.12);
+  --muted: #9a9a9a;
+  --pill-bg: rgba(127, 127, 127, 0.2);
+  --pill-soon: #f2b8b5;
+
+  --callout-note: #8ab4f8;
+  --callout-tip: #6dd58c;
+  --callout-important: #c4b5fd;
+  --callout-warning: #fcd34d;
+  --callout-caution: #f2b8b5;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+}
+
+a {
+  color: var(--link);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+/* ---- Header bar (UI chrome, sans-serif) --------------------------------- */
+
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.6rem 1.25rem;
+  border-bottom: 1px solid var(--border);
+  font-family: var(--font-ui);
+  font-size: 0.875rem;
+  flex-wrap: wrap;
+}
+
+.topbar-left,
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.home {
+  font-weight: 600;
+}
+
+.crumb {
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+}
+
+.agent {
+  color: var(--muted);
+}
+
+.pill {
+  display: inline-block;
+  padding: 0.1em 0.55em;
+  border-radius: 999px;
+  background: var(--pill-bg);
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.pill-soon {
+  background: color-mix(in srgb, var(--pill-soon) 15%, transparent);
+  color: var(--pill-soon);
+  font-weight: 600;
+}
+
+.btns {
+  display: flex;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+}
+
+.topbar button,
+.btn {
+  font-family: var(--font-ui);
+  font-size: 0.8125rem;
+  padding: 0.25rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  line-height: 1.2;
+}
+
+.topbar button:hover,
+.btn:hover {
+  background: var(--pill-bg);
+  text-decoration: none;
+}
+
+.theme-toggle {
+  font-size: 1rem;
+  padding: 0.15rem 0.5rem;
+}
+
+/* ---- Main content ------------------------------------------------------- */
+
+main {
+  padding: 2rem 1.25rem;
+}
+
+/* Serif reading column: 72ch, centered. */
+main.markdown {
+  max-width: 72ch;
+  margin: 0 auto;
+}
+
+.markdown .rendered {
+  font-family: var(--font-body);
+  font-size: 1.0625rem;
+  line-height: 1.7;
+}
+
+.markdown h1,
+.markdown h2,
+.markdown h3,
+.markdown h4,
+.markdown h5,
+.markdown h6 {
+  line-height: 1.25;
+  font-family: var(--font-body);
+}
+
+.markdown .rendered > :first-child {
+  margin-top: 0;
+}
+
+.markdown a.header-anchor {
+  color: inherit;
+}
+
+/* Inline code. */
+.markdown code {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+}
+
+.markdown :not(pre) > code {
+  background: var(--code-inline-bg);
+  padding: 0.1em 0.35em;
+  border-radius: 4px;
+}
+
+/* Code blocks (Shiki). */
+.markdown pre.shiki,
+.code-view pre.shiki {
+  padding: 1rem;
+  border-radius: 8px;
+  overflow-x: auto;
+  font-size: 0.9rem;
+  line-height: 1.55;
+  border: 1px solid var(--border);
+}
+
+.markdown pre.shiki code,
+.code-view pre.shiki code {
+  font-family: var(--font-mono);
+}
+
+/* Tables: full width, collapsed borders, 2px header rule, no zebra. */
+.markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1.25rem 0;
+  font-family: var(--font-ui);
+  font-size: 0.95rem;
+}
+
+.markdown thead th {
+  border-bottom: 2px solid var(--border);
+  text-align: left;
+}
+
+.markdown td,
+.markdown th {
+  border-bottom: 1px solid var(--border);
+  padding: 0.5em 0.75em;
+}
+
+/* Blockquote: 3px left border in link color, padded, muted. */
+.markdown blockquote {
+  border-left: 3px solid var(--link);
+  padding: 0.25rem 1rem;
+  margin: 1.25rem 0;
+  color: var(--muted);
+}
+
+/* Callouts: left border 3px + tinted bg + icon-less bold label. */
+.callout {
+  border-left: 3px solid var(--callout-accent, var(--link));
+  background: color-mix(in srgb, var(--callout-accent, var(--link)) 8%, transparent);
+  padding: 0.6rem 1rem;
+  margin: 1.25rem 0;
+  border-radius: 0 6px 6px 0;
+}
+
+.callout > :first-child {
+  margin-top: 0;
+}
+
+.callout > :last-child {
+  margin-bottom: 0;
+}
+
+.callout-label {
+  font-family: var(--font-ui);
+  font-weight: 700;
+  color: var(--callout-accent, var(--link));
+  margin: 0 0 0.35rem;
+  font-size: 0.9rem;
+}
+
+.callout-note {
+  --callout-accent: var(--callout-note);
+}
+.callout-tip {
+  --callout-accent: var(--callout-tip);
+}
+.callout-important {
+  --callout-accent: var(--callout-important);
+}
+.callout-warning {
+  --callout-accent: var(--callout-warning);
+}
+.callout-caution {
+  --callout-accent: var(--callout-caution);
+}
+
+/* Task lists. */
+.markdown .task-list-item {
+  list-style: none;
+}
+.markdown .task-list-item input {
+  margin-right: 0.5rem;
+}
+
+/* Footnotes. */
+.markdown .footnotes {
+  font-size: 0.9rem;
+  color: var(--muted);
+  border-top: 1px solid var(--border);
+  margin-top: 2.5rem;
+  padding-top: 1rem;
+}
+
+/* ---- TOC nav: sans-serif, small, muted, left border, no sticky. ---- */
+.toc {
+  font-family: var(--font-ui);
+  font-size: 0.875rem;
+  color: var(--muted);
+  border-left: 1px solid var(--border);
+  padding: 0 0 0 1rem;
+  margin: 0 0 2rem;
+}
+
+.toc-title {
+  font-weight: 600;
+  margin: 0 0 0.5rem;
+  color: var(--text);
+}
+
+.toc ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.toc li {
+  margin: 0.15rem 0;
+}
+
+.toc-l2 {
+  padding-left: 1rem;
+}
+
+.toc-l3 {
+  padding-left: 2rem;
+}
+
+/* ---- Raw view + code view ------------------------------------------------ */
+.raw-view {
+  font-family: var(--font-mono);
+  font-size: 0.9rem;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow-x: auto;
+}
+
+.code-view {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.code-view pre.shiki {
+  margin: 0;
+}
+
+/* ---- Media viewers ------------------------------------------------------- */
+.media-frame {
+  text-align: center;
+}
+
+.media {
+  max-width: 100%;
+  height: auto;
+  border-radius: 8px;
+}
+
+audio.media {
+  width: min(100%, 480px);
+}
+
+.media-caption {
+  font-family: var(--font-ui);
+  font-size: 0.85rem;
+  color: var(--muted);
+  margin-top: 0.75rem;
+}
+
+/* ---- Dashboard ----------------------------------------------------------- */
+.dash {
+  max-width: 1100px;
+  margin: 0 auto;
+}
+
+.dash-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+  margin-bottom: 1rem;
+}
+
+.dash-head h1 {
+  font-family: var(--font-ui);
+  margin: 0;
+}
+
+.filter {
+  font-family: var(--font-ui);
+  font-size: 0.9rem;
+  padding: 0.4rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  min-width: 14rem;
+}
+
+.dash-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--font-ui);
+  font-size: 0.9rem;
+}
+
+.dash-table thead th {
+  text-align: left;
+  border-bottom: 2px solid var(--border);
+  padding: 0.5em 0.75em;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.dash-table td {
+  border-bottom: 1px solid var(--border);
+  padding: 0.5em 0.75em;
+  vertical-align: top;
+}
+
+.dash-table .kind {
+  text-align: center;
+}
+
+.dash-table .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.dash-table .date {
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.dash-table .desc {
+  max-width: 28rem;
+}
+
+.dash-table .git code {
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.empty {
+  color: var(--muted);
+  font-style: italic;
+}
+
+/* ---- Not found ----------------------------------------------------------- */
+.notfound {
+  max-width: 40ch;
+  margin: 4rem auto;
+  text-align: center;
+  font-family: var(--font-ui);
+}
+
+/* ---- Shiki dual-theme: documented block VERBATIM -------------------- */
+html.dark .shiki,
+html.dark .shiki span {
+  color: var(--shiki-dark) !important;
+  background-color: var(--shiki-dark-bg) !important;
+  /* Optional, if you also want font styles */
+  font-style: var(--shiki-dark-font-style) !important;
+  font-weight: var(--shiki-dark-font-weight) !important;
+  text-decoration: var(--shiki-dark-text-decoration) !important;
+}
+
+/* ---- Print: hide header bar, buttons, TOC -------------------------- */
+@media print {
+  .topbar,
+  .btns,
+  .toc,
+  .theme-toggle,
+  .filter {
+    display: none !important;
+  }
+}

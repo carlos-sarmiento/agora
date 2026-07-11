@@ -1,0 +1,13 @@
+Plain text fixture (labeled) containing triple-backtick sequences.
+
+The code viewer must render these VERBATIM — it uses codeToHtml directly,
+never a synthetic markdown fence, so the ``` below must appear literally and not
+open a code block.
+
+```
+this looks like a fence but it is just text
+```
+
+Another sequence: ```` four backticks ```` and ``` three ``` on one line.
+
+End of file.

@@ -1,0 +1,301 @@
+// Web viewer + dashboard routes. Registered on the
+// Hono app after /mcp and /upload. Request order for /{project}/{name} is rev 4
+// §5.10 EXACTLY: normalize project/name only, isLive check, ?raw=1 BEFORE
+// any redirect, trailing-slash/bundle redirects, then viewer routing.
+// Every artifact page + raw response sends Cache-Control: no-cache.
+
+import { createReadStream, existsSync, statSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { join, resolve, sep } from 'node:path';
+import { Readable } from 'node:stream';
+import { serveStatic } from '@hono/node-server/serve-static';
+import type { Context, Hono } from 'hono';
+import type { AppEnv } from '../server.js';
+import type { Store } from '../store.js';
+import { extOf, mimeFor, normalizeName } from '../names.js';
+import type { ArtifactMeta } from '../types.js';
+import { readBodyCache, readTocCache } from '../render.js';
+import { dashboardPage } from '../templates/dashboard.js';
+import { notFoundPage } from '../templates/notfound.js';
+import { markdownPage } from '../templates/markdown.js';
+import { codePage } from '../templates/code.js';
+import { mediaPage } from '../templates/media.js';
+
+/** Code-viewer extensions and the 512 KB threshold. */
+const CODE_VIEW_EXTS: ReadonlySet<string> = new Set(['txt', 'json', 'csv', 'js', 'css']);
+const CODE_VIEW_MAX = 512 * 1024;
+const IMAGE_EXTS: ReadonlySet<string> = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg']);
+const VIDEO_EXTS: ReadonlySet<string> = new Set(['mp4', 'webm']);
+const AUDIO_EXTS: ReadonlySet<string> = new Set(['mp3', 'wav']);
+
+export interface WebDeps {
+  store: Store;
+  repoDir: string;
+  now: () => number;
+}
+
+/** The D38 404 page, status 404, no-cache. */
+function notFound(c: Context<AppEnv>): Response {
+  c.header('Cache-Control', 'no-cache');
+  return c.html(notFoundPage(), 404);
+}
+
+/** Stream a file as raw bytes with the given disposition. */
+function serveRaw(
+  c: Context<AppEnv>,
+  abs: string,
+  name: string,
+  disposition: 'inline' | 'attachment',
+): Response {
+  c.header('Content-Type', mimeFor(extOf(name)));
+  c.header('Content-Disposition', `${disposition}; filename="${name}"`);
+  c.header('Cache-Control', 'no-cache');
+  const nodeStream = createReadStream(abs);
+  return c.body(Readable.toWeb(nodeStream) as ReadableStream);
+}
+
+export function registerWebRoutes(app: Hono<AppEnv>, deps: WebDeps): void {
+  const { store, repoDir, now } = deps;
+
+  // Static assets: serveStatic from `{app root}/public` (root resolves
+  // relative to process CWD — pins CWD=/app with public/ beside dist/).
+  // `Cache-Control: public, max-age=3600` (assets are content-hashed by name in
+  // practice and change rarely). Registered FIRST so /assets never falls into
+  // the `/:project/:name` matcher.
+  app.use(
+    '/assets/*',
+    serveStatic({
+      root: './public',
+      rewriteRequestPath: (p) => p.replace(/^\/assets/, ''),
+      onFound: (_path, c) => {
+        c.header('Cache-Control', 'public, max-age=3600');
+      },
+    }),
+  );
+
+  // Dashboard. Server-rendered, `updated_at` desc (store.list),
+  // no-cache (badges + expiry change).
+  app.get('/', (c) => {
+    c.header('Cache-Control', 'no-cache');
+    return c.html(dashboardPage(store.list(), now()));
+  });
+
+  // Single artifact by name. Registered BEFORE the wildcard so a no-slash bundle
+  // URL reaches the redirect here rather than being swallowed by `*` (P3
+  // routing finding: Hono's `*` matches an empty tail).
+  app.get('/:project/:name', async (c) => {
+    const project = normalizeName(c.req.param('project'));
+    const name = normalizeName(c.req.param('name'));
+    const raw = c.req.query('raw') === '1';
+
+    // (1) index lookup; (2) live filter — both fold into store.get.
+    const meta = store.get(project, name);
+    if (!meta) return notFound(c);
+
+    // (3) ?raw=1 BEFORE any redirect. Bundle root + raw ⇒ 404.
+    if (raw) {
+      if (meta.kind === 'bundle') return notFound(c);
+      const abs = store.artifactAbs(project, name);
+      if (!fileExists(abs)) return missingBacking(c, project, name);
+      return serveRaw(c, abs, name, 'inline');
+    }
+
+    // (4) bundle redirect: bundle root ⇒ 302 to trailing-slash form.
+    if (meta.kind === 'bundle') {
+      return c.redirect(`/${project}/${name}/`, 302);
+    }
+
+    // (5) viewer routing for single files.
+    return serveViewer(c, store, meta, now());
+  });
+
+  // Bundle trailing-slash root + subpaths. Registered AFTER the bare
+  // route. A NON-bundle with a trailing slash ⇒ 301 to the no-slash canonical
+  // URL. The subpath is derived from `c.req.path` (Hono's `*` comes back
+  // empty in this version — P3 finding), then percent-decoded so an encoded
+  // traversal resolves and is caught by the containment check (malformed
+  // encoding ⇒ 404, never 500).
+  app.get('/:project/:name/*', async (c) => {
+    const project = normalizeName(c.req.param('project'));
+    const name = normalizeName(c.req.param('name'));
+    const meta = store.get(project, name);
+    if (!meta) return notFound(c);
+
+    // Everything after `/{project}/{name}/` in the request path.
+    const segments = c.req.path.split('/').filter((s) => s.length > 0);
+    const encodedSub = segments.slice(2).join('/');
+
+    // A non-bundle with a trailing slash (no real subpath) ⇒ 301 canonical.
+    if (meta.kind !== 'bundle') {
+      if (encodedSub === '') return c.redirect(`/${project}/${name}`, 301);
+      return notFound(c);
+    }
+
+    let sub: string;
+    try {
+      sub = encodedSub === '' ? '' : decodeURIComponent(encodedSub);
+    } catch {
+      return notFound(c); // malformed percent-encoding ⇒ 404, not 500
+    }
+
+    // Empty subpath ⇒ bundle root ⇒ serve index.html if present, else 404.
+    const rel = sub === '' ? 'index.html' : sub;
+    const artifactDir = resolve(join(repoDir, project, name));
+    const abs = resolve(join(artifactDir, rel));
+
+    // defense in depth: the resolved path must stay under the artifact
+    // dir. No directory listings — a directory or a missing file both 404.
+    if (abs !== artifactDir && !abs.startsWith(artifactDir + sep)) return notFound(c);
+    if (!existsSync(abs) || !statSync(abs).isFile()) return notFound(c);
+
+    // Subpath names matched verbatim, case-sensitively. Bundle files are
+    // always raw, inline, no wrapper. D28 MIME by the subpath extension.
+    c.header('Content-Type', mimeFor(extOf(rel)));
+    c.header('Content-Disposition', `inline; filename="${basename(rel)}"`);
+    c.header('Cache-Control', 'no-cache');
+    const nodeStream = createReadStream(abs);
+    return c.body(Readable.toWeb(nodeStream) as ReadableStream);
+  });
+}
+
+/** Last path segment of a bundle subpath (for the Content-Disposition name). */
+function basename(rel: string): string {
+  const i = rel.lastIndexOf('/');
+  return i < 0 ? rel : rel.slice(i + 1);
+}
+
+function fileExists(abs: string): boolean {
+  return existsSync(abs) && statSync(abs).isFile();
+}
+
+/**
+ * An indexed artifact whose backing file is gone (should be prevented by D31):
+ * 404 + console.error (step 5).
+ */
+function missingBacking(c: Context<AppEnv>, project: string, name: string): Response {
+  console.error(`missing backing file for indexed artifact ${project}/${name}`);
+  return notFound(c);
+}
+
+/**
+ * viewer routing for single-file artifacts (bundles handled by the caller).
+ * Exhaustive per D29; the final branch is the catch-all attachment.
+ */
+async function serveViewer(
+  c: Context<AppEnv>,
+  store: Store,
+  meta: ArtifactMeta,
+  now: number,
+): Promise<Response> {
+  const { project, name } = meta;
+  const abs = store.artifactAbs(project, name);
+  if (!fileExists(abs)) return missingBacking(c, project, name);
+
+  const ext = extOf(name);
+  c.header('Cache-Control', 'no-cache'); // D41 — all artifact pages
+
+  // markdown ≤ 10 MB ⇒ rendered page; > 10 MB ⇒ raw bytes. store.get only
+  // returns markdown kind when ext is `.md`.
+  if (meta.kind === 'markdown') {
+    if (meta.size_bytes > 10 * 1024 * 1024) return serveRaw(c, abs, name, 'inline');
+    return renderMarkdownPage(c, store, meta, abs, now);
+  }
+
+  // image / video / audio viewers.
+  if (IMAGE_EXTS.has(ext)) return c.html(mediaPage(meta, 'image', now));
+  if (VIDEO_EXTS.has(ext)) return c.html(mediaPage(meta, 'video', now));
+  if (AUDIO_EXTS.has(ext)) return c.html(mediaPage(meta, 'audio', now));
+
+  // pdf ⇒ raw bytes inline.
+  if (ext === 'pdf') return serveRaw(c, abs, name, 'inline');
+
+  // txt/json/csv/js/css ≤ 512 KB ⇒ code viewer; > 512 KB ⇒ raw bytes.
+  if (CODE_VIEW_EXTS.has(ext)) {
+    if (meta.size_bytes > CODE_VIEW_MAX) return serveRaw(c, abs, name, 'inline');
+    return renderCodePage(c, store, meta, abs, now);
+  }
+
+  // html (single file) ⇒ raw bytes as text/html (— trusted agents).
+  // zip ⇒ attachment. ico/woff/woff2 ⇒ raw bytes inline. Any other extension
+  // (config replaced the whitelist) ⇒ raw bytes octet-stream attachment.
+  if (ext === 'html') return serveRaw(c, abs, name, 'inline');
+  if (ext === 'zip') return serveRaw(c, abs, name, 'attachment');
+  if (ext === 'ico' || ext === 'woff' || ext === 'woff2') return serveRaw(c, abs, name, 'inline');
+  return serveRaw(c, abs, name, 'attachment'); // catch-all
+}
+
+/**
+ * Markdown viewer: read the cached body (+ toc); on a cache miss
+ * re-render on demand; if that throws serve raw bytes (§5.12 — markdown never
+ * 500s). The raw source is embedded for the instant toggle.
+ */
+async function renderMarkdownPage(
+  c: Context<AppEnv>,
+  store: Store,
+  meta: ArtifactMeta,
+  abs: string,
+  now: number,
+): Promise<Response> {
+  const { project, name } = meta;
+  let bodyHtml = await readBodyCache(store.cacheRoot, project, name);
+  let toc = bodyHtml ? await readTocCache(store.cacheRoot, project, name) : null;
+
+  if (bodyHtml === null) {
+    try {
+      const result = await store.rerenderMarkdown(meta);
+      if (result) {
+        bodyHtml = result.bodyHtml;
+        toc = result.toc;
+      }
+    } catch (err) {
+      console.error(
+        `markdown re-render failed for ${project}/${name}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      bodyHtml = null;
+    }
+  }
+
+  // Render threw or produced nothing ⇒ raw bytes fallback.
+  if (bodyHtml === null) return serveRaw(c, abs, name, 'inline');
+
+  let rawSource: string;
+  try {
+    rawSource = await readFile(abs, 'utf8');
+  } catch {
+    return missingBacking(c, project, name);
+  }
+  return c.html(markdownPage({ meta, bodyHtml, rawSource, toc, now }));
+}
+
+/**
+ * Code viewer: cached body else re-render; if that throws serve raw bytes.
+ */
+async function renderCodePage(
+  c: Context<AppEnv>,
+  store: Store,
+  meta: ArtifactMeta,
+  abs: string,
+  now: number,
+): Promise<Response> {
+  const { project, name } = meta;
+  let html = await readBodyCache(store.cacheRoot, project, name);
+  if (html === null) {
+    try {
+      html = await store.rerenderCode(meta);
+    } catch (err) {
+      console.error(
+        `code re-render failed for ${project}/${name}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      html = null;
+    }
+  }
+  if (html === null) return serveRaw(c, abs, name, 'inline');
+
+  let rawSource: string;
+  try {
+    rawSource = await readFile(abs, 'utf8');
+  } catch {
+    return missingBacking(c, project, name);
+  }
+  return c.html(codePage({ meta, highlightedHtml: html, rawSource, now }));
+}

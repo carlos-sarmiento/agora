@@ -8,6 +8,7 @@ import { ConfigError, loadConfig } from './config.js';
 import { GitOps } from './gitops.js';
 import { Store } from './store.js';
 import { Staging } from './staging.js';
+import { createRenderer } from './render.js';
 import { buildApp } from './server.js';
 
 function readVersion(): string {
@@ -49,7 +50,11 @@ async function main(): Promise<void> {
   });
   await gitops.init();
 
-  const store = new Store({ gitops, repoDir, cacheDir, config, now });
+  // The Shiki highlighter singleton is built once at boot and shared by
+  // publish-time cache writes and on-demand re-renders.
+  const renderer = await createRenderer();
+
+  const store = new Store({ gitops, repoDir, cacheDir, config, renderer, now });
   const staging = new Staging({
     stagingDir,
     claimMinutes: config.staging_claim_minutes,

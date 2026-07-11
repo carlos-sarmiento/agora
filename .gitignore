@@ -5,3 +5,12 @@ dist/
 # Generated zip fixtures (scripts/make-zip-fixtures.ts is authoritative; the P3
 # suite regenerates them in beforeAll). bomb-count.zip alone is ~1 MB.
 test/fixtures/zip/
+
+# Generated P4 fixtures (scripts/make-p4-fixtures.ts is authoritative; the P4
+# suite regenerates them in beforeAll). The hand-authored md/txt fixtures are
+# committed; these buildable/harvested ones are not.
+test/fixtures/md/real-design-doc.md
+test/fixtures/md/sample.json
+test/fixtures/md/large.txt
+test/fixtures/md/pixel.png
+test/fixtures/md/tone.wav

@@ -16,14 +16,23 @@
   },
   "dependencies": {
     "@hono/node-server": "^2.0.8",
+    "@mdit/plugin-alert": "^1.0.1",
+    "@mdit/plugin-tasklist": "^1.0.1",
     "@modelcontextprotocol/sdk": "^1.29.0",
+    "@shikijs/markdown-it": "^4.3.1",
     "hono": "^4.12.29",
+    "markdown-it": "^14.3.0",
+    "markdown-it-anchor": "^9.2.1",
+    "markdown-it-footnote": "^4.0.0",
+    "shiki": "^4.3.1",
     "simple-git": "^3.36.0",
     "yaml": "^2.9",
     "yauzl": "^3.4.0",
     "zod": "^3.25"
   },
   "devDependencies": {
+    "@types/markdown-it": "^14.1.2",
+    "@types/markdown-it-footnote": "^3.0.4",
     "@types/node": "^24",
     "@types/yauzl": "^3.4.0",
     "tsx": "^4",

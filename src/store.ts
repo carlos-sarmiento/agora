@@ -11,6 +11,20 @@ import { extOf, mimeFor } from './names.js';
 import type { Config } from './config.js';
 import { extractBundle, isZipMagic, ZipError, type ZipSource } from './zip.js';
 import type { ArtifactKind, ArtifactMeta, GitOrigin } from './types.js';
+import {
+  MAX_RENDER_BYTES,
+  writeCodeCache,
+  writeRenderCache,
+  type Renderer,
+  type RenderResult,
+} from './render.js';
+
+/**
+ * Extensions the code viewer handles. Publishing one of these renders
+ * a `.body.html` cache via the direct highlighter, so a cache miss at request
+ * time is only a re-render, never a stall.
+ */
+const CODE_VIEW_EXTS: ReadonlySet<string> = new Set(['txt', 'json', 'csv', 'js', 'css']);
 
 /** error codes reachable from store operations. */
 export type ArtifactErrorCode = 'conflict' | 'not_found' | 'bad_request' | 'internal';
@@ -93,6 +107,12 @@ export interface StoreOptions {
   cacheDir: string;
   /** Whitelist source for bundle-entry validation. */
   config: Pick<Config, 'allowed_extensions'>;
+  /**
+   * The boot-time renderer (P4). When present, publish writes the render
+   * cache after commit (markdown ≤ 10 MB and code-viewable extensions). Optional
+   * so P1–P3 unit suites can construct a Store without a highlighter.
+   */
+  renderer?: Renderer;
   now?: () => number;
 }
 
@@ -101,6 +121,7 @@ export class Store {
   private readonly repoDir: string;
   private readonly cacheDir: string;
   private readonly config: Pick<Config, 'allowed_extensions'>;
+  private readonly renderer?: Renderer;
   private readonly now: () => number;
   /** Keyed `"{project}/{name}"`. */
   private readonly index = new Map<string, ArtifactMeta>();
@@ -110,7 +131,18 @@ export class Store {
     this.repoDir = opts.repoDir;
     this.cacheDir = opts.cacheDir;
     this.config = opts.config;
+    this.renderer = opts.renderer;
     this.now = opts.now ?? (() => Date.now());
+  }
+
+  /** Render-cache root, for the web route's cache read/miss path. */
+  get cacheRoot(): string {
+    return this.cacheDir;
+  }
+
+  /** Whether a boot-time renderer is wired (P4). */
+  get hasRenderer(): boolean {
+    return this.renderer !== undefined;
   }
 
   private key(project: string, name: string): string {
@@ -148,6 +180,65 @@ export class Store {
     for (const suffix of ['.body.html', '.toc.json']) {
       await rm(join(this.cacheDir, project, `${name}${suffix}`), { force: true });
     }
+  }
+
+  /**
+   * Absolute path to an artifact's backing file (single-file kinds). Bundles
+   * are directories and are not passed here.
+   */
+  artifactAbs(project: string, name: string): string {
+    return join(this.repoDir, this.artifactPath(project, name));
+  }
+
+  /**
+   * Write the render cache for a just-published single-file artifact. No-op
+   * without a renderer. Markdown > 10 MB is never rendered. Code-viewable
+   * extensions render via the direct highlighter. Other files (images,
+   * pdf, html, …) have no cache. Reads the on-disk bytes so staged/inline share
+   * one path.
+   */
+  private async renderCacheFor(meta: ArtifactMeta, abs: string): Promise<void> {
+    if (!this.renderer) return;
+    if (meta.kind === 'markdown') {
+      if (meta.size_bytes > MAX_RENDER_BYTES) return; // D29 — never rendered
+      const src = await readFile(abs, 'utf8');
+      const result = this.renderer.renderMarkdown(src);
+      await writeRenderCache(this.cacheDir, meta.project, meta.name, result);
+      return;
+    }
+    // file kind: only code-viewable extensions get a render cache.
+    if (CODE_VIEW_EXTS.has(extOf(meta.name)) && meta.size_bytes <= 512 * 1024) {
+      const src = await readFile(abs, 'utf8');
+      const html = this.renderer.renderCode(src, meta.name);
+      await writeCodeCache(this.cacheDir, meta.project, meta.name, html);
+    }
+  }
+
+  /**
+   * Re-render an artifact's cache on demand (cache miss — volume
+   * recreated). Returns the rendered body HTML, or null when there is nothing
+   * to render (no renderer, too large, or a non-viewable file). Throwing is the
+   * caller's cue to fall back to raw bytes.
+   */
+  async rerenderMarkdown(meta: ArtifactMeta): Promise<RenderResult | null> {
+    if (!this.renderer || meta.kind !== 'markdown' || meta.size_bytes > MAX_RENDER_BYTES) {
+      return null;
+    }
+    const abs = this.artifactAbs(meta.project, meta.name);
+    const src = await readFile(abs, 'utf8');
+    const result = this.renderer.renderMarkdown(src);
+    await writeRenderCache(this.cacheDir, meta.project, meta.name, result).catch(() => undefined);
+    return result;
+  }
+
+  /** Re-render a code-viewable file on demand (cache miss). */
+  async rerenderCode(meta: ArtifactMeta): Promise<string | null> {
+    if (!this.renderer) return null;
+    const abs = this.artifactAbs(meta.project, meta.name);
+    const src = await readFile(abs, 'utf8');
+    const html = this.renderer.renderCode(src, meta.name);
+    await writeCodeCache(this.cacheDir, meta.project, meta.name, html).catch(() => undefined);
+    return html;
   }
 
   /** Read the first `n` bytes of a file (magic gate on a claimed `.bin`). */
@@ -328,6 +419,19 @@ export class Store {
         await this.gitops.commit(
           `${isOverwrite ? 'update' : 'publish'}: ${key} by ${identity}`,
         );
+
+        // render cache is written AFTER commit and never committed
+        //. A render throw must NOT fail the publish — the
+        // viewer re-renders on demand, falling back to raw bytes if that also
+        // throws. `content`/`staged` for single files: render markdown ≤ 10 MB
+        // and code-viewable extensions; bundles are static, never rendered.
+        if (kind === 'markdown' || kind === 'file') {
+          await this.renderCacheFor(meta, abs).catch((err: unknown) => {
+            console.error(
+              `render cache failed for ${key}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          });
+        }
       } catch (e) {
         // if we already moved a staged file into the tree, move it back
         // so the handle stays claimable; then restore the working tree from

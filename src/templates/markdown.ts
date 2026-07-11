@@ -1,0 +1,96 @@
+// Markdown viewer page. Header bar with the buttons; an
+// optional TOC nav between the bar and the body; the cached rendered body
+// then the raw source embedded in a <template> so the raw⇄rendered toggle is
+// instant (no second request). The mermaid module script is included ONLY when
+// the body contains a mermaid block.
+
+import type { ArtifactMeta } from '../types.js';
+import type { TocEntry } from '../render.js';
+import { esc, layout, metaBadges } from './layout.js';
+
+// the mermaid ESM module is imported from the CDN ONLY on pages that
+// contain a mermaid block (gate (b) asserts the CDN URL is present here and
+// ABSENT on plain docs). The module imports mermaid, renders every `.mermaid`
+// block from its `data-src`, and exposes a re-render hook on `window` so the
+// theme toggle in site.js can switch mermaid's own theme.
+const MERMAID_HEAD = `<script type="module">
+import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';
+function themeName(){return document.documentElement.classList.contains('dark')?'dark':'default';}
+async function renderAll(){
+  mermaid.initialize({startOnLoad:false, theme: themeName()});
+  const blocks=[...document.querySelectorAll('pre.mermaid')];
+  for(const el of blocks){el.removeAttribute('data-processed'); el.textContent=el.getAttribute('data-src')||el.textContent;}
+  await mermaid.run({nodes: blocks});
+}
+window.__artifactsMermaidRerender = renderAll;
+renderAll();
+</script>`;
+
+/**
+ * condition: the rendered body includes the mermaid marker only when it
+ * actually contains a `<pre class="mermaid">` block.
+ */
+export function bodyHasMermaid(bodyHtml: string): boolean {
+  return bodyHtml.includes('class="mermaid"');
+}
+
+function tocNav(toc: TocEntry[]): string {
+  // Nested <ol> by heading level. A simple stack-free render: indent via
+  // data-level; the CSS handles visual nesting. Kept flat-but-leveled to avoid
+  // malformed nesting when levels skip (e.g. h1 → h3).
+  const items = toc
+    .map(
+      (e) =>
+        `<li class="toc-l${e.level}"><a href="#${esc(e.id)}">${esc(e.text)}</a></li>`,
+    )
+    .join('\n');
+  return `<nav class="toc" aria-label="Contents">
+<p class="toc-title">Contents</p>
+<ol>
+${items}
+</ol>
+</nav>`;
+}
+
+export interface MarkdownPageOptions {
+  meta: ArtifactMeta;
+  bodyHtml: string;
+  /** Raw markdown source, embedded for the instant raw⇄rendered toggle. */
+  rawSource: string;
+  toc: TocEntry[] | null;
+  now: number;
+}
+
+/**
+ * The markdown viewer. Buttons: Raw⇄Rendered toggle, Copy markdown,
+ * Copy HTML, Download. The raw source lives in a `<template>` and is
+ * revealed by the toggle; `data-raw-src` on it also feeds Copy-markdown so the
+ * clipboard gets the exact bytes.
+ */
+export function markdownPage(opts: MarkdownPageOptions): string {
+  const { meta, bodyHtml, rawSource, toc, now } = opts;
+  const headerRight =
+    metaBadges(meta, now) +
+    `<div class="btns">` +
+    `<button type="button" data-toggle-raw>Raw</button>` +
+    `<button type="button" data-copy-md>Copy MD</button>` +
+    `<button type="button" data-copy-html>Copy HTML</button>` +
+    `<a class="btn" href="/${esc(meta.project)}/${esc(meta.name)}?raw=1" download="${esc(meta.name)}">Download</a>` +
+    `</div>`;
+
+  const body = `${toc ? tocNav(toc) : ''}
+<article class="rendered" data-rendered-body>
+${bodyHtml}
+</article>
+<pre class="raw-view" data-raw-view hidden></pre>
+<template data-raw-src>${esc(rawSource)}</template>`;
+
+  return layout({
+    title: `${meta.project}/${meta.name}`,
+    headerTitle: `${esc(meta.project)}/${esc(meta.name)}`,
+    headerRight,
+    headExtra: bodyHasMermaid(bodyHtml) ? MERMAID_HEAD : undefined,
+    markdownColumn: true,
+    body,
+  });
+}
