@@ -8,7 +8,8 @@ import { createWriteStream } from 'node:fs';
 import { mkdir, rm } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { Readable } from 'node:stream';
+import { Readable, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import type { Hono, MiddlewareHandler } from 'hono';
 import type { HttpBindings } from '@hono/node-server';
 import type { Config } from '../config.js';
@@ -21,6 +22,14 @@ export interface UploadDeps {
   config: Config;
   staging: Staging;
   now: () => number;
+}
+
+/** Thrown by the counting Transform when the byte total exceeds the cap (I1). */
+class CapExceededError extends Error {
+  constructor() {
+    super('upload exceeds max_upload_mb');
+    this.name = 'CapExceededError';
+  }
 }
 
 export function registerUploadRoute(
@@ -47,50 +56,38 @@ export function registerUploadRoute(
     const source = Readable.fromWeb(webStream as Parameters<typeof Readable.fromWeb>[0]);
     const sink = createWriteStream(binPath);
 
+    // Counting pass-through: throws a typed error the instant the running total
+    // exceeds the cap. Under stream.pipeline() the throw tears down the whole
+    // chain cleanly (source + sink destroyed, sink fd closed) — no destroy-race
+    // (I1). `size` holds the final byte count on the success path.
     let size = 0;
-    let aborted: 'too_large' | 'disconnect' | 'error' | null = null;
+    const counter = new Transform({
+      transform(chunk: Buffer, _enc, cb) {
+        size += chunk.byteLength;
+        if (size > maxBytes) {
+          cb(new CapExceededError());
+          return;
+        }
+        cb(null, chunk);
+      },
+    });
 
     const cleanup = async () => {
       await rm(binPath, { force: true }).catch(() => undefined);
     };
 
     try {
-      await new Promise<void>((resolve, reject) => {
-        source.on('data', (chunk: Buffer) => {
-          size += chunk.byteLength;
-          if (size > maxBytes) {
-            aborted = 'too_large';
-            source.destroy();
-            sink.destroy();
-            reject(new Error('too_large'));
-          }
-        });
-        // Client disconnect: node-server aborts the request stream ⇒ 'aborted'
-        // or premature 'close'/'error' before 'end'. Treat as disconnect.
-        source.on('aborted', () => {
-          if (!aborted) aborted = 'disconnect';
-          sink.destroy();
-          reject(new Error('disconnect'));
-        });
-        source.on('error', (e) => {
-          if (!aborted) aborted = 'error';
-          sink.destroy();
-          reject(e);
-        });
-        sink.on('error', (e) => {
-          if (!aborted) aborted = 'error';
-          reject(e);
-        });
-        sink.on('finish', () => resolve());
-        source.pipe(sink);
-      });
-    } catch {
+      await pipeline(source, counter, sink);
+    } catch (e) {
+      // pipeline() has already destroyed every stream and closed the sink fd;
+      // just delete the partial.
       await cleanup();
-      if (aborted === 'too_large') {
+      if (e instanceof CapExceededError) {
         return c.json({ error: 'too_large', max_mb: config.max_upload_mb }, 413);
       }
-      // disconnect / stream error ⇒ no record, partial deleted. Nothing to
-      // return to a disconnected client, but keep a defined response.
+      // Client disconnect (aborted request stream) or a disk write error ⇒ no
+      // record, partial deleted. Nothing useful to return to a disconnected
+      // client, but keep a defined response.
       return c.json({ error: 'internal', message: 'upload failed' }, 500);
     }
 

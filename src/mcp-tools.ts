@@ -6,11 +6,10 @@
 // for single-file artifacts. kind:'bundle' is a P3 feature — it is stubbed here
 // with a clean `bad_request` (see BUNDLE STUB below); P3 replaces that branch.
 
-import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { Config } from './config.js';
-import { ArtifactError, type PublishInput, type Store } from './store.js';
+import { ArtifactError, StagedBytesGoneError, type ContentSource, type PublishInput, type Store } from './store.js';
 import { Staging, StagingError } from './staging.js';
 import { extOf, isAllowed, normalizeName, validateName, validateProject, RESERVED_PROJECT_NAMES } from './names.js';
 import type { ArtifactMeta, GitOrigin } from './types.js';
@@ -223,41 +222,54 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
   }
 
   async function handlePublishFromHandle(handle: string, core: PublishCore): Promise<ToolResult> {
-    // Read the staged bytes. The handle is consumed ONLY on success: we
-    // read the .bin, publish, and delete the record + .bin afterwards. On any
-    // publish error the handle stays claimable.
-    let binPath: string;
+    // rename-claim: resolve the handle to its `.bin` (still on disk, still
+    // registered), then let store.publish atomically `fs.rename` it into the
+    // tree — the rename IS the claim, so a concurrent second claim of the same
+    // handle fails inside publish (ENOENT ⇒ internal, but the record is dropped
+    // by whoever won, so a re-issued call sees bad_handle). The handle is
+    // consumed ONLY on success: on any publish error the record + `.bin`
+    // stay intact (the failure path renames the `.bin` back), so it remains
+    // claimable until purge.
+    let claim: { binPath: string; sizeBytes: number };
     try {
-      binPath = staging.resolveForRead(handle).binPath;
+      const resolved = staging.resolveForRead(handle);
+      claim = { binPath: resolved.binPath, sizeBytes: resolved.record.size_bytes };
     } catch (e) {
+      // N7: only an unknown/consumed handle is bad_handle. resolveForRead throws
+      // exactly StagingError for that; anything else is a real fault ⇒ internal.
       if (e instanceof StagingError) return fail('bad_handle', e.message);
-      throw e;
+      return fail('internal', e instanceof Error ? e.message : String(e));
     }
-    let content: Buffer;
-    try {
-      content = await readFile(binPath);
-    } catch {
-      return fail('bad_handle', `staged bytes missing for handle: ${handle}`);
-    }
-    const result = await doPublish({ ...core, content });
-    // Consume only on success (not an error result).
+    const result = await publishToStore(
+      { staged: { path: claim.binPath, sizeBytes: claim.sizeBytes } },
+      core,
+    );
+    // Consume the record only on success. The `.bin` was already renamed away
+    // by store.publish, so this just clears the record + `.json` mirror.
     if (!result.isError) {
-      await staging.consume(handle).catch(() => undefined);
+      await staging.consumeRecord(handle).catch(() => undefined);
     }
     return result;
   }
 
   async function doPublish(p: PublishCore & { content: Buffer }): Promise<ToolResult> {
-    // kind is left undefined so store.kindFor() applies D21 (.md ⇒ markdown,
-    // every other whitelisted ext ⇒ file).
+    return publishToStore({ content: p.content }, p);
+  }
+
+  /**
+   * Shared store.publish call for both inline (Buffer) and staged (rename-claim)
+   * content sources. kind is left undefined so store.kindFor() applies D21
+   * (.md ⇒ markdown, every other whitelisted ext ⇒ file).
+   */
+  async function publishToStore(source: ContentSource, core: PublishCore): Promise<ToolResult> {
     const input: PublishInput = {
-      project: p.project,
-      name: p.name,
-      content: p.content,
-      description: p.description,
-      ttl_days: p.ttlDays,
-      overwrite: p.overwrite,
-      git_origin: p.gitOrigin,
+      project: core.project,
+      name: core.name,
+      description: core.description,
+      ttl_days: core.ttlDays,
+      overwrite: core.overwrite,
+      git_origin: core.gitOrigin,
+      ...source,
     };
     try {
       const meta = await store.publish(input, identity);
@@ -270,6 +282,8 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
         expires_at: meta.expires_at,
       });
     } catch (e) {
+      // A lost rename-claim race (staged bytes already moved) ⇒ bad_handle.
+      if (e instanceof StagedBytesGoneError) return fail('bad_handle', e.message);
       if (e instanceof ArtifactError) return fromArtifactError(e);
       throw e;
     }

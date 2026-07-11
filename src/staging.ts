@@ -6,7 +6,7 @@
 // purge. ALL time reads go through the injected clock.
 
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { StagingRecord } from './types.js';
 
@@ -17,6 +17,13 @@ export interface StagingOptions {
   claimMinutes: number;
   /** Injectable clock. */
   now?: () => number;
+  /**
+   * Injectable mtime provider for orphan-`.bin` purge (N6). Returns the file's
+   * last-modified time in the SAME time base as `now()` so the age comparison
+   * is consistent under an injected/advanced clock. Defaults to real `fs.stat`.
+   * Rejects (⇒ file treated as vanished) when the path is gone.
+   */
+  mtimeMsOf?: (absPath: string) => Promise<number>;
 }
 
 /** Result of a successful claim — the caller reads the `.bin` from here. */
@@ -30,12 +37,14 @@ export class Staging {
   private readonly stagingDir: string;
   private readonly claimMs: number;
   private readonly now: () => number;
+  private readonly mtimeMsOf: (absPath: string) => Promise<number>;
   private readonly records = new Map<string, StagingRecord>();
 
   constructor(opts: StagingOptions) {
     this.stagingDir = opts.stagingDir;
     this.claimMs = opts.claimMinutes * 60_000;
     this.now = opts.now ?? (() => Date.now());
+    this.mtimeMsOf = opts.mtimeMsOf ?? (async (p) => (await stat(p)).mtimeMs);
   }
 
   binPath(handle: string): string {
@@ -82,32 +91,18 @@ export class Staging {
   }
 
   /**
-   * Claim a handle for a NON-bundle publish: atomically `fs.rename` the
-   * `.bin` into `destPath` (staging + repo share the volume, gotcha 12). The
-   * record is consumed here (record + `.json` deleted) — call ONLY once the
-   * publish is guaranteed to proceed; on a downstream publish error the caller
-   * must NOT have called this. Returns the record for size/metadata.
+   * Resolve a handle to its `.bin` for a publish. The `.bin` path is the
+   * claim target:
+   *  - kind auto/file ⇒ `store.publish` atomically `fs.rename`s this path into
+   *    the repo tree (the rename IS the claim, gotcha 12); on success the caller
+   *    calls `consumeRecord(handle)` to drop the record + `.json` (the `.bin` is
+   *    already gone). A second concurrent claim fails at the rename (ENOENT).
+   *  - kind bundle (P3) ⇒ the caller reads the archive from `.bin` and calls
+   *    `consume(handle)` on success to delete `.bin` + `.json` + record.
    *
-   * Throws if the handle is unknown or its `.bin` is missing (⇒ `bad_handle`
-   * upstream).
-   */
-  async claimRename(handle: string, destPath: string): Promise<StagingRecord> {
-    const rec = this.records.get(handle);
-    if (!rec || !existsSync(this.binPath(handle))) {
-      throw new StagingError(`unknown or already-claimed handle: ${handle}`);
-    }
-    await mkdir(join(destPath, '..'), { recursive: true });
-    await rename(this.binPath(handle), destPath);
-    await this.forget(handle);
-    return rec;
-  }
-
-  /**
-   * Resolve a handle to its `.bin` for a bundle publish: the caller reads
-   * the archive directly from `.bin`, and on successful extraction calls
-   * `consume(handle)` to delete `.bin` + `.json` + record. On failure the
-   * caller consumes nothing and the handle stays claimable. Throws (⇒
-   * `bad_handle`) when unknown or the `.bin` is gone.
+   * On any publish failure the caller consumes nothing and the handle stays
+   * claimable. Throws (⇒ `bad_handle`) when the handle is unknown or its `.bin`
+   * is gone.
    */
   resolveForRead(handle: string): ClaimedHandle {
     const rec = this.records.get(handle);
@@ -117,9 +112,18 @@ export class Staging {
     return { handle, binPath: this.binPath(handle), record: rec };
   }
 
-  /** Delete `.bin` + `.json` + record (bundle success path). */
+  /** Delete `.bin` + `.json` + record (bundle success path, P3). */
   async consume(handle: string): Promise<void> {
     await rm(this.binPath(handle), { force: true });
+    await this.forget(handle);
+  }
+
+  /**
+   * Drop the record + `.json` mirror after the `.bin` has already been renamed
+   * into the repo tree by `store.publish` (rename-claim success path, D25). The
+   * `.bin` is gone by now; this only clears staging bookkeeping.
+   */
+  async consumeRecord(handle: string): Promise<void> {
     await this.forget(handle);
   }
 
@@ -161,8 +165,10 @@ export class Staging {
       if (this.records.has(handle)) continue;
       const abs = join(this.stagingDir, name);
       try {
-        const st = await stat(abs);
-        if (st.mtimeMs + this.claimMs < t) {
+        // N6: mtime read through the injected provider so the age check uses the
+        // same time base as `now()`.
+        const mtimeMs = await this.mtimeMsOf(abs);
+        if (mtimeMs + this.claimMs < t) {
           await rm(abs, { force: true });
           purged += 1;
         }

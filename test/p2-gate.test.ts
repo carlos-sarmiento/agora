@@ -430,4 +430,114 @@ describe('P2 gate — upload endpoint (real serve, streaming)', () => {
     });
     expect(r.error).toBe('bad_handle');
   });
+
+  it('concurrent double-claim of one handle ⇒ exactly one success, one bad_handle (rename atomicity)', async () => {
+    ctx = await boot();
+    const body = randomBytes(4096);
+    const up = await fetch(`${ctx.base}/upload`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${TOKEN}` },
+      body,
+    });
+    const { handle } = (await up.json()) as { handle: string };
+
+    // Two publishes race for the SAME handle, different names. The store mutex
+    // serializes them, but the rename IS the claim: the loser's rename finds the
+    // `.bin` gone ⇒ the record is consumed by the winner ⇒ bad_handle.
+    const [a, b] = await Promise.all([
+      call(ctx.base, 'publish_artifact', {
+        project: 'race',
+        name: 'a.pdf',
+        upload_handle: handle,
+        description: 'first',
+      }),
+      call(ctx.base, 'publish_artifact', {
+        project: 'race',
+        name: 'b.pdf',
+        upload_handle: handle,
+        description: 'second',
+      }),
+    ]);
+
+    const results = [a, b];
+    const wins = results.filter((r) => r.url !== undefined);
+    const losses = results.filter((r) => r.error === 'bad_handle');
+    expect(wins).toHaveLength(1);
+    expect(losses).toHaveLength(1);
+
+    // The winner's bytes are intact; the record is gone.
+    const winnerName = wins[0].name as string;
+    const raw = await fetch(`${ctx.base}/race/${winnerName}?raw=1`);
+    expect(raw.status).toBe(200);
+    expect(Buffer.from(await raw.arrayBuffer()).equals(body)).toBe(true);
+    expect(ctx.staging.get(handle)).toBeUndefined();
+  });
+
+  it('publish failure AFTER the rename ⇒ bytes rolled back to staging, handle still claimable', async () => {
+    ctx = await boot();
+    const body = randomBytes(2048);
+    const up = await fetch(`${ctx.base}/upload`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${TOKEN}` },
+      body,
+    });
+    const { handle } = (await up.json()) as { handle: string };
+
+    // Force the commit to throw ONCE — after store.publish has already renamed
+    // the `.bin` into the tree. The rollback path must rename it back so the
+    // handle stays claimable and the bytes are not lost.
+    const realCommit = ctx.gitops.commit.bind(ctx.gitops);
+    let broken = true;
+    ctx.gitops.commit = async (msg: string) => {
+      if (broken) {
+        broken = false;
+        throw new Error('forced commit failure');
+      }
+      return realCommit(msg);
+    };
+
+    const failed = await call(ctx.base, 'publish_artifact', {
+      project: 'recov',
+      name: 'blob.pdf',
+      upload_handle: handle,
+      description: 'will fail once',
+    });
+    // N7: a fault AFTER the handle passes resolveForRead surfaces as internal,
+    // never bad_handle (bad_handle is reserved for unknown/consumed handles and
+    // the lost rename-claim race).
+    expect(failed.error).toBe('internal');
+    // Handle survived: record intact, `.bin` back in staging.
+    expect(ctx.staging.get(handle)).toBeDefined();
+
+    // Re-claim now succeeds and the bytes match — nothing was lost.
+    const ok = await call(ctx.base, 'publish_artifact', {
+      project: 'recov',
+      name: 'blob.pdf',
+      upload_handle: handle,
+      description: 'retry',
+    });
+    expect(ok.url).toBeDefined();
+    const raw = await fetch(`${ctx.base}/recov/blob.pdf?raw=1`);
+    expect(raw.status).toBe(200);
+    expect(Buffer.from(await raw.arrayBuffer()).equals(body)).toBe(true);
+    expect(ctx.staging.get(handle)).toBeUndefined();
+  });
+
+  it('orphaned .bin (no record) purges under the injected clock (N6)', async () => {
+    ctx = await boot({ claimMinutes: 30 });
+    // Write a stray .bin with NO record — simulates a crash mid-upload.
+    const stagingDir = join(ctx.root, 'staging');
+    await mkdir(stagingDir, { recursive: true });
+    const orphan = join(stagingDir, 'orphan-handle.bin');
+    await writeFile(orphan, randomBytes(512));
+
+    // Younger than the window (injected clock has not advanced) ⇒ survives.
+    expect(await ctx.staging.purge()).toBe(0);
+    expect((await readdir(stagingDir)).includes('orphan-handle.bin')).toBe(true);
+
+    // Advance past the window ⇒ the orphan is purged by the injected-clock check.
+    ctx.advance(31 * 60_000);
+    expect(await ctx.staging.purge()).toBe(1);
+    expect((await readdir(stagingDir)).includes('orphan-handle.bin')).toBe(false);
+  });
 });

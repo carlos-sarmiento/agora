@@ -4,7 +4,7 @@
 // — do not reorder the writes.
 
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { GitOps } from './gitops.js';
 import { extOf, mimeFor } from './names.js';
@@ -25,16 +25,41 @@ export class ArtifactError extends Error {
   }
 }
 
+/**
+ * Thrown when a staged content source's file is gone at rename time (ENOENT) —
+ * i.e. another claim of the same upload handle already moved the bytes. The MCP
+ * layer maps this to `bad_handle` (rename-claim atomicity); it is distinct
+ * from a generic `internal` so a lost race reads as an already-claimed handle,
+ * not a server fault.
+ */
+export class StagedBytesGoneError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'StagedBytesGoneError';
+  }
+}
+
 /** expired-but-unswept is nonexistent on every read surface. */
 export function isLive(meta: ArtifactMeta, now: number): boolean {
   return Date.parse(meta.expires_at) > now;
 }
 
-export interface PublishInput {
+/**
+ * Content source for a single-file publish. Exactly one variant:
+ *  - `content` — an in-memory Buffer (inline text/base64, D27).
+ *  - `staged`  — a file already on the shared volume, moved into the tree by an
+ *    atomic `fs.rename` inside the mutex. The rename IS the
+ *    claim: a second concurrent claim of the same file fails at rename (ENOENT).
+ *    On a post-rename publish failure the file is renamed BACK to `staged.path`
+ *    so the upload handle stays claimable.
+ */
+export type ContentSource =
+  | { content: Buffer }
+  | { staged: { path: string; sizeBytes: number } };
+
+export type PublishInput = {
   project: string;
   name: string;
-  /** Raw bytes for a single-file artifact. (Bundles arrive in P3.) */
-  content: Buffer;
   /** Required 1–500 chars on create; optional on overwrite (§3a). */
   description?: string;
   /** Already handler-validated per D9. */
@@ -42,7 +67,7 @@ export interface PublishInput {
   overwrite?: boolean;
   kind?: ArtifactKind;
   git_origin?: GitOrigin;
-}
+} & ContentSource;
 
 export interface StoreOptions {
   gitops: GitOps;
@@ -140,6 +165,10 @@ export class Store {
         throw new ArtifactError('bad_request', 'description is required on create');
       }
 
+      const staged = 'staged' in input ? input.staged : undefined;
+      const contentBuf = 'content' in input ? input.content : undefined;
+      const sizeBytes = staged ? staged.sizeBytes : contentBuf!.byteLength;
+
       const nowIso = new Date(t).toISOString();
       const meta: ArtifactMeta = {
         schema: 1,
@@ -150,7 +179,7 @@ export class Store {
         description: input.description ?? (isOverwrite ? existing!.description : ''),
         agent: identity,
         content_type: mimeFor(extOf(input.name)),
-        size_bytes: input.content.byteLength,
+        size_bytes: sizeBytes,
         created_at: isOverwrite ? existing!.created_at : nowIso,
         updated_at: nowIso,
         expires_at: new Date(t + input.ttl_days * 86_400_000).toISOString(),
@@ -160,6 +189,12 @@ export class Store {
       const artifactRel = this.artifactPath(input.project, input.name);
       const sidecarRel = this.sidecarPath(input.project, input.name);
       const touched = [artifactRel, sidecarRel];
+      const abs = join(this.repoDir, artifactRel);
+
+      // Tracks whether the staged file has been renamed into the tree yet, so
+      // the rollback path knows to move it back to staging and keep the
+      // upload handle claimable.
+      let renamed = false;
 
       try {
         // old cache goes BEFORE new content, on overwrite AND on
@@ -171,9 +206,25 @@ export class Store {
           await rm(join(this.repoDir, artifactRel), { recursive: true, force: true });
         }
 
-        const abs = join(this.repoDir, artifactRel);
         await mkdir(dirname(abs), { recursive: true });
-        await writeFile(abs, input.content);
+        if (staged) {
+          // The rename IS the claim: staging and the repo
+          // share the volume, so this is atomic and free. A second concurrent
+          // claim of the same handle finds the `.bin` gone: the rename fails
+          // with ENOENT ⇒ StagedBytesGoneError ⇒ bad_handle upstream. This must
+          // be the ONLY move of these bytes.
+          try {
+            await rename(staged.path, abs);
+          } catch (e) {
+            if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
+              throw new StagedBytesGoneError(`staged bytes already claimed: ${staged.path}`);
+            }
+            throw e;
+          }
+          renamed = true;
+        } else {
+          await writeFile(abs, contentBuf!);
+        }
         await this.writeSidecar(meta); // sidecar LAST — recovery marker
 
         await this.gitops.addAll(touched);
@@ -181,9 +232,16 @@ export class Store {
           `${isOverwrite ? 'update' : 'publish'}: ${key} by ${identity}`,
         );
       } catch (e) {
-        // restore working tree from HEAD, drop untracked partials,
-        // leave the in-memory index untouched.
+        // if we already moved a staged file into the tree, move it back
+        // so the handle stays claimable; then restore the working tree from
+        // HEAD, drop untracked partials, and leave the index untouched.
+        if (staged && renamed) {
+          await rename(abs, staged.path).catch(() => undefined);
+        }
         await this.gitops.rollbackPaths(touched).catch(() => undefined);
+        // A lost rename-claim race is bad_handle, not a server fault — surface
+        // it unwrapped (renamed is false here, so nothing was moved back).
+        if (e instanceof StagedBytesGoneError) throw e;
         const msg = e instanceof Error ? e.message : String(e);
         throw new ArtifactError('internal', `publish failed: ${msg}`);
       }
