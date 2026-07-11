@@ -87,11 +87,30 @@ function openZip(source: ZipSource): Promise<ZipFile> {
  * archive order. A yauzl `error` event — notably a zip-slip name that fails
  * `validateFileName` — rejects with `zip_unsafe`. This is the read-all-first
  * pass; nothing is written to disk here.
+ *
+ * The entry-count cap is checked in TWO places for defense in depth:
+ *   1. Against `zip.entryCount` (the EOCD's declared total, known the moment
+ *      the archive opens) BEFORE this drain starts — so a crafted archive
+ *      declaring millions of central-dir entries is rejected without ever
+ *      accumulating them into `entries` (the OOM/DoS guard).
+ *   2. Inside the `entry` listener, as a belt-and-suspenders bound in case the
+ *      EOCD under-reports and yauzl streams more entries than it declared.
+ * The post-drain `validateEntries` check remains as a third, harmless backstop.
  */
 function readAllEntries(zip: ZipFile): Promise<Entry[]> {
   return new Promise((resolve, reject) => {
+    if (zip.entryCount > MAX_ENTRY_COUNT) {
+      reject(
+        new ZipError('zip_unsafe', `declared entry count too high: ${zip.entryCount} > ${MAX_ENTRY_COUNT}`),
+      );
+      return;
+    }
     const entries: Entry[] = [];
     zip.on('entry', (entry: Entry) => {
+      if (entries.length >= MAX_ENTRY_COUNT) {
+        reject(new ZipError('zip_unsafe', `too many entries: > ${MAX_ENTRY_COUNT}`));
+        return;
+      }
       entries.push(entry);
       zip.readEntry();
     });
@@ -180,9 +199,21 @@ export async function extractBundle(
     await mkdir(destDir, { recursive: true });
     for (const entry of files) {
       const abs = join(destDir, entry.fileName);
-      await mkdir(dirname(abs), { recursive: true });
-      const stream = await openEntryStream(zip, entry);
-      await pipeline(stream, createWriteStream(abs));
+      try {
+        // A colliding archive (a FILE entry `a`, then `a/b` needing `a` to be a
+        // directory — or vice versa) makes mkdir/openWriteStream fail EEXIST or
+        // ENOTDIR. That is an adversarial/malformed zip, not a server fault, so
+        // it surfaces as zip_unsafe — never a raw internal.
+        await mkdir(dirname(abs), { recursive: true });
+        const stream = await openEntryStream(zip, entry);
+        await pipeline(stream, createWriteStream(abs));
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code;
+        if (code === 'EEXIST' || code === 'ENOTDIR') {
+          throw new ZipError('zip_unsafe', `colliding bundle entry: ${entry.fileName}`);
+        }
+        throw e;
+      }
     }
     return { sizeBytes: totalBytes };
   } finally {

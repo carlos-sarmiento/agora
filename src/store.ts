@@ -4,12 +4,12 @@
 // — do not reorder the writes.
 
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { GitOps } from './gitops.js';
 import { extOf, mimeFor } from './names.js';
 import type { Config } from './config.js';
-import { extractBundle, ZipError, type ZipSource } from './zip.js';
+import { extractBundle, isZipMagic, ZipError, type ZipSource } from './zip.js';
 import type { ArtifactKind, ArtifactMeta, GitOrigin } from './types.js';
 
 /** error codes reachable from store operations. */
@@ -54,17 +54,25 @@ export function isLive(meta: ArtifactMeta, now: number): boolean {
  *    claim: a second concurrent claim of the same file fails at rename (ENOENT).
  *    On a post-rename publish failure the file is renamed BACK to `staged.path`
  *    so the upload handle stays claimable.
- *  - `bundle` — a zip to unpack as a static site. Validation runs
- *    FIRST inside the mutex, then extraction writes into `{project}/{name}/`;
- *    the source (a staged `.bin` or an inline Buffer) is NOT moved — for a
- *    staged bundle the `.bin` is deleted only after a successful extraction and
- *    the handle is consumed by the caller only on success (validation failure
- *    leaves it claimable). `size_bytes` = summed extracted file bytes.
+ *  - `bundle` — an INLINE zip Buffer to unpack as a static site.
+ *    Validation runs FIRST inside the mutex, then extraction writes into
+ *    `{project}/{name}/`. The Buffer is not persisted anywhere to move.
+ *  - `bundleStaged` — a zip that arrived via an upload handle. The claim
+ *    is an atomic `fs.rename` of `binPath` → `claimedPath` INSIDE the mutex,
+ *    BEFORE any validation or tree write — the rename IS the claim, exactly like
+ *    the single-file path: a concurrent loser's rename finds the `.bin` gone
+ *    (ENOENT ⇒ StagedBytesGoneError ⇒ bad_handle). Validation + extraction then
+ *    read from `claimedPath`; on success the caller deletes it + consumes the
+ *    record; on ANY failure (magic/validation/extraction) the store renames it
+ *    BACK to `binPath` so the handle stays claimable.
+ *
+ * For every bundle variant `size_bytes` = summed extracted file bytes.
  */
 export type ContentSource =
   | { content: Buffer }
   | { staged: { path: string; sizeBytes: number } }
-  | { bundle: ZipSource };
+  | { bundle: ZipSource }
+  | { bundleStaged: { binPath: string; claimedPath: string } };
 
 export type PublishInput = {
   project: string;
@@ -142,6 +150,18 @@ export class Store {
     }
   }
 
+  /** Read the first `n` bytes of a file (magic gate on a claimed `.bin`). */
+  private async readHead(path: string, n: number): Promise<Buffer> {
+    const fh = await open(path, 'r');
+    try {
+      const buf = Buffer.alloc(n);
+      const { bytesRead } = await fh.read(buf, 0, n, 0);
+      return buf.subarray(0, bytesRead);
+    } finally {
+      await fh.close();
+    }
+  }
+
   private async writeSidecar(meta: ArtifactMeta): Promise<string> {
     const rel = this.sidecarPath(meta.project, meta.name);
     const abs = join(this.repoDir, rel);
@@ -181,9 +201,12 @@ export class Store {
       const staged = 'staged' in input ? input.staged : undefined;
       const contentBuf = 'content' in input ? input.content : undefined;
       const bundle = 'bundle' in input ? input.bundle : undefined;
-      // A bundle ContentSource always means the bundle kind — the source and the
-      // stored kind are one invariant, independent of what input.kind says.
-      const kind = bundle ? 'bundle' : this.kindFor(input.name, input.kind);
+      const bundleStaged = 'bundleStaged' in input ? input.bundleStaged : undefined;
+      // A bundle ContentSource (inline OR staged) always means the bundle kind —
+      // the source and the stored kind are one invariant, independent of
+      // input.kind.
+      const isBundle = bundle !== undefined || bundleStaged !== undefined;
+      const kind = isBundle ? 'bundle' : this.kindFor(input.name, input.kind);
 
       const nowIso = new Date(t).toISOString();
 
@@ -194,8 +217,11 @@ export class Store {
 
       // Tracks whether the staged file has been renamed into the tree yet, so
       // the rollback path knows to move it back to staging and keep the
-      // upload handle claimable. Bundles never rename their source.
+      // upload handle claimable.
       let renamed = false;
+      // Tracks whether a STAGED BUNDLE's `.bin` has been claimed (renamed to
+      // `.claimed`); rollback renames it back so the handle stays claimable.
+      let bundleClaimed = false;
       let meta: ArtifactMeta;
 
       try {
@@ -214,13 +240,45 @@ export class Store {
         let sizeBytes: number;
         let contentType: string;
 
-        if (bundle) {
-          // validation runs FIRST inside extractBundle — nothing is
-          // written until the whole archive passes. A validation failure (or a
-          // mid-extraction fault) throws before the sidecar exists; the catch
-          // below rolls back any partial tree and the staged `.bin` is never
-          // touched (the caller keeps the handle claimable). The source is NOT
-          // deleted here — the caller consumes it only on overall success.
+        if (bundleStaged) {
+          // bundle claim atomicity: the claim is an atomic `.bin` →
+          // `.claimed` rename, exactly like the single-file rename-into-tree.
+          // A concurrent loser finds the `.bin` gone (ENOENT ⇒
+          // StagedBytesGoneError ⇒ bad_handle). This MUST be the only move of
+          // these bytes and it happens BEFORE any validation or tree write.
+          try {
+            await rename(bundleStaged.binPath, bundleStaged.claimedPath);
+          } catch (e) {
+            if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
+              throw new StagedBytesGoneError(`staged bytes already claimed: ${bundleStaged.binPath}`);
+            }
+            throw e;
+          }
+          bundleClaimed = true;
+
+          // magic gate against the CLAIMED bytes: an empty-zip (`PK\x05\x06`)
+          // or non-zip fails not_a_zip. (yauzl parses an empty EOCD happily, so
+          // this explicit check is what distinguishes not_a_zip.) On failure the
+          // catch renames `.claimed` back to `.bin` (handle stays claimable).
+          const head = await this.readHead(bundleStaged.claimedPath, 4);
+          if (!isZipMagic(head)) {
+            throw new ZipError('not_a_zip', 'bundle content is not a zip (missing PK\\x03\\x04 magic)');
+          }
+
+          // validation runs FIRST inside extractBundle — nothing lands in
+          // the tree until the whole archive passes.
+          const { sizeBytes: extracted } = await extractBundle(
+            { path: bundleStaged.claimedPath },
+            abs,
+            this.config,
+          );
+          sizeBytes = extracted;
+          contentType = 'text/html; charset=utf-8';
+        } else if (bundle) {
+          // Inline bundle (base64 Buffer). D20/D25: validation runs FIRST inside
+          // extractBundle — a validation failure (or a mid-extraction fault)
+          // throws before the sidecar exists; the catch below rolls back any
+          // partial tree. There is no staged file to move.
           const { sizeBytes: extracted } = await extractBundle(bundle, abs, this.config);
           sizeBytes = extracted;
           contentType = 'text/html; charset=utf-8';
@@ -276,6 +334,15 @@ export class Store {
         // HEAD, drop untracked partials, and leave the index untouched.
         if (staged && renamed) {
           await rename(abs, staged.path).catch(() => undefined);
+        }
+        // Bundle claim rollback: if we claimed the `.bin` (renamed to
+        // `.claimed`) but the publish then failed — magic gate, validation,
+        // extraction fault, or a later commit error — rename the bytes BACK to
+        // `.bin` so the upload handle stays claimable. A lost claim race
+        // (StagedBytesGoneError) never sets bundleClaimed, so we do not clobber
+        // the winner's `.claimed` here.
+        if (bundleStaged && bundleClaimed) {
+          await rename(bundleStaged.claimedPath, bundleStaged.binPath).catch(() => undefined);
         }
         await this.gitops.rollbackPaths(touched).catch(() => undefined);
         // A lost rename-claim race is bad_handle, not a server fault — surface

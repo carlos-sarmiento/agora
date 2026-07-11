@@ -36,8 +36,10 @@ const FIXTURE_DIR = join(import.meta.dirname, 'fixtures', 'zip');
 
 /** Regenerate the fixtures once so the suite never depends on committed bytes. */
 beforeAll(() => {
+  // Silence stdout (the per-fixture size log) but let stderr through, so a
+  // generator failure surfaces its stack instead of a bare ENOENT/exit code.
   execFileSync('npx', ['tsx', join(import.meta.dirname, '..', 'scripts', 'make-zip-fixtures.ts')], {
-    stdio: 'ignore',
+    stdio: ['ignore', 'ignore', 'inherit'],
   });
 });
 
@@ -318,6 +320,46 @@ describe('P3 gate — staged bundles + overwrite transitions', () => {
     // Handle consumed on success ⇒ no longer claimable.
     expect(ctx.staging.get(handle)).toBeUndefined();
     // The staging .bin is gone (deleted after extraction, D25).
+    expect(existsSync(ctx.staging.binPath(handle))).toBe(false);
+  });
+
+  it('concurrent double-claim of one bundle handle (overwrite, different names) ⇒ exactly one success, one bad_handle (claim atomicity)', async () => {
+    const handle = await upload(ctx.base, await fixture('ok-site.zip'));
+
+    // Two bundle publishes race for the SAME handle, different names, both
+    // overwrite:true so neither loses on a conflict. The claim is an atomic
+    // rename of the `.bin` to `.claimed` inside the mutex — the loser finds the
+    // `.bin` gone ⇒ StagedBytesGoneError ⇒ bad_handle (NOT not_a_zip).
+    const [a, b] = await Promise.all([
+      call(ctx.base, 'publish_artifact', {
+        project: 'race',
+        name: 'siteA',
+        upload_handle: handle,
+        kind: 'bundle',
+        description: 'first',
+        overwrite: true,
+      }),
+      call(ctx.base, 'publish_artifact', {
+        project: 'race',
+        name: 'siteB',
+        upload_handle: handle,
+        kind: 'bundle',
+        description: 'second',
+        overwrite: true,
+      }),
+    ]);
+
+    const results = [a, b];
+    const wins = results.filter((r) => r.url !== undefined);
+    const losses = results.filter((r) => r.error === 'bad_handle');
+    expect(wins).toHaveLength(1);
+    expect(losses).toHaveLength(1);
+
+    // The winner's bundle serves; the handle is consumed; no .bin or .claimed left.
+    const winnerName = wins[0].name as string;
+    const root = await fetch(`${ctx.base}/race/${winnerName}/`);
+    expect(root.status).toBe(200);
+    expect(ctx.staging.get(handle)).toBeUndefined();
     expect(existsSync(ctx.staging.binPath(handle))).toBe(false);
   });
 

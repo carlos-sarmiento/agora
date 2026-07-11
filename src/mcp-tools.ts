@@ -6,7 +6,6 @@
 // for single-file artifacts. kind:'bundle' is a P3 feature — it is stubbed here
 // with a clean `bad_request` (see BUNDLE STUB below); P3 replaces that branch.
 
-import { open } from 'node:fs/promises';
 import { z } from 'zod';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { Config } from './config.js';
@@ -57,18 +56,6 @@ function fail(code: ErrorCode, message: string, extras?: Record<string, unknown>
 /** metadata plus its `url`, derived from config.base_url + scheme. */
 function withUrl(meta: ArtifactMeta, baseUrl: string): ArtifactMeta & { url: string } {
   return { ...meta, url: `${baseUrl}/${meta.project}/${meta.name}` };
-}
-
-/** Read the first `n` bytes of a file (for the magic-byte gate on a `.bin`). */
-async function readHead(path: string, n: number): Promise<Buffer> {
-  const fh = await open(path, 'r');
-  try {
-    const buf = Buffer.alloc(n);
-    const { bytesRead } = await fh.read(buf, 0, n, 0);
-    return buf.subarray(0, bytesRead);
-  } finally {
-    await fh.close();
-  }
 }
 
 /**
@@ -299,37 +286,32 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
   }
 
   /**
-   * Publish a bundle from an upload handle. Unlike the single-file
-   * rename-claim, a bundle's `.bin` is NOT moved: the store extracts it in
-   * place, and on overall success we `consume` the handle (delete `.bin` +
-   * record). validation runs FIRST inside the store, so any rejection
-   * (not_a_zip / zip_unsafe / forbidden_extension) leaves the `.bin` and record
-   * intact and the handle claimable — nothing is consumed on error.
+   * Publish a bundle from an upload handle. The claim is atomic and lives
+   * INSIDE the store's mutex: the store renames the `.bin` to `.claimed` (the
+   * rename IS the claim), then magic-checks + D20-validates + extracts from the
+   * claimed path. A concurrent loser's rename finds the `.bin` gone ⇒
+   * StagedBytesGoneError ⇒ bad_handle (consistent with the single-file path).
+   * On overall success we `consume` the handle (delete the claimed bytes +
+   * record). On ANY failure (bad_handle race, not_a_zip, zip_unsafe,
+   * forbidden_extension, internal) the store has already renamed the bytes back
+   * to `.bin`, so the handle stays claimable — nothing is consumed here.
    */
   async function handlePublishBundleFromHandle(handle: string, core: PublishCore): Promise<ToolResult> {
-    let binPath: string;
+    // resolveForRead only confirms the handle is known and its `.bin` is still
+    // on disk (bad_handle otherwise). The magic-byte gate now runs in the store
+    // against the CLAIMED path so it is inside the mutex, after the atomic claim.
     try {
-      binPath = staging.resolveForRead(handle).binPath;
+      staging.resolveForRead(handle);
     } catch (e) {
       if (e instanceof StagingError) return fail('bad_handle', e.message);
       return fail('internal', e instanceof Error ? e.message : String(e));
     }
 
-    // magic-byte gate BEFORE extraction — reads only the first 4 bytes, so
-    // an empty-zip (`PK\x05\x06`) or non-zip fails `not_a_zip` without opening
-    // the archive. On success the handle stays claimable (nothing consumed).
-    let head: Buffer;
-    try {
-      head = await readHead(binPath, 4);
-    } catch (e) {
-      return fail('internal', e instanceof Error ? e.message : String(e));
-    }
-    if (!isZipMagic(head)) {
-      return fail('not_a_zip', 'bundle content is not a zip (missing PK\\x03\\x04 magic)');
-    }
-
-    const result = await publishToStore({ bundle: { path: binPath } }, core);
-    // Consume (delete `.bin` + `.json` + record) ONLY on success.
+    const result = await publishToStore(
+      { bundleStaged: { binPath: staging.binPath(handle), claimedPath: staging.claimedPath(handle) } },
+      core,
+    );
+    // Consume (delete the claimed bytes + `.json` + record) ONLY on success.
     if (!result.isError) {
       await staging.consume(handle).catch(() => undefined);
     }

@@ -6,7 +6,7 @@
 // purge. ALL time reads go through the injected clock.
 
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { StagingRecord } from './types.js';
 
@@ -51,6 +51,16 @@ export class Staging {
     return join(this.stagingDir, `${handle}.bin`);
   }
 
+  /**
+   * Where a bundle claim moves the `.bin` to (P3 bundle claim atomicity). The
+   * atomic `.bin` → `.claimed` rename IS the claim, mirroring the single-file
+   * rename into the tree: a concurrent loser's rename finds the `.bin` gone
+   * (ENOENT) ⇒ StagedBytesGoneError ⇒ bad_handle.
+   */
+  claimedPath(handle: string): string {
+    return join(this.stagingDir, `${handle}.claimed`);
+  }
+
   private jsonPath(handle: string): string {
     return join(this.stagingDir, `${handle}.json`);
   }
@@ -60,6 +70,15 @@ export class Staging {
     this.records.clear();
     await mkdir(this.stagingDir, { recursive: true });
     const entries = await readdir(this.stagingDir).catch(() => [] as string[]);
+    // Recover any `.claimed` bytes left by a crash mid-extraction: rename them
+    // back to `.bin` so the handle is claimable again (the extraction never
+    // completed, so nothing downstream consumed the record). Mirrors the
+    // single-file rollback philosophy for the bundle claim path (P3).
+    for (const name of entries) {
+      if (!name.endsWith('.claimed')) continue;
+      const handle = name.slice(0, -'.claimed'.length);
+      await rename(join(this.stagingDir, name), this.binPath(handle)).catch(() => undefined);
+    }
     for (const name of entries) {
       if (!name.endsWith('.json')) continue;
       const abs = join(this.stagingDir, name);
@@ -112,9 +131,15 @@ export class Staging {
     return { handle, binPath: this.binPath(handle), record: rec };
   }
 
-  /** Delete `.bin` + `.json` + record (bundle success path, P3). */
+  /**
+   * Delete the staged bytes (`.bin` AND `.claimed`) + `.json` + record (bundle
+   * success path, P3). On the atomic-claim bundle path the bytes live at
+   * `.claimed` by the time this runs; the `.bin` rm is a harmless no-op. Kept
+   * for both so a caller need not know which name currently holds the bytes.
+   */
   async consume(handle: string): Promise<void> {
     await rm(this.binPath(handle), { force: true });
+    await rm(this.claimedPath(handle), { force: true });
     await this.forget(handle);
   }
 
@@ -152,16 +177,19 @@ export class Staging {
     for (const [handle, rec] of [...this.records]) {
       if (Date.parse(rec.created_at) + this.claimMs < t) {
         await rm(this.binPath(handle), { force: true });
+        await rm(this.claimedPath(handle), { force: true }); // stray claim bytes
         await this.forget(handle);
         purged += 1;
       }
     }
 
-    // Orphaned .bin files with no record (crash mid-upload).
+    // Orphaned .bin/.claimed files with no record (crash mid-upload or
+    // mid-extraction) whose mtime is older than the window.
     const entries = await readdir(this.stagingDir).catch(() => [] as string[]);
     for (const name of entries) {
-      if (!name.endsWith('.bin')) continue;
-      const handle = name.slice(0, -'.bin'.length);
+      const suffix = name.endsWith('.bin') ? '.bin' : name.endsWith('.claimed') ? '.claimed' : null;
+      if (suffix === null) continue;
+      const handle = name.slice(0, -suffix.length);
       if (this.records.has(handle)) continue;
       const abs = join(this.stagingDir, name);
       try {
