@@ -3,7 +3,8 @@
 // the six synthetic fixtures (scripts/make-zip-fixtures.ts) drive every branch:
 //
 //   ok-site      ⇒ 302 /{p}/{n} → /{p}/{n}/ serves index.html; css/png/woff2
-//                  subpaths serve with D28 MIME
+//                  subpaths serve with D28 MIME; its explicit `assets/` dir
+//                  entry is skipped, not tripped as forbidden_extension
 //   slip         ⇒ zip_unsafe (yauzl rejects `../evil.txt`)
 //   bomb-count   ⇒ zip_unsafe (10 001 > 10 000 entry cap)
 //   forbidden-ext⇒ forbidden_extension (x.exe not whitelisted)
@@ -188,6 +189,20 @@ describe('P3 gate — bundle publish + zip safety', () => {
     const woff2 = await fetch(`${ctx.base}/proj/site/assets/font.woff2`);
     expect(woff2.status).toBe(200);
     expect(woff2.headers.get('content-type')).toBe('font/woff2');
+  });
+
+  it('ok-site: an explicit `assets/` directory entry is skipped — bundle publishes and the file under it serves', async () => {
+    // ok-site.zip carries an explicit `assets/` dir entry (trailing slash, no
+    // extension). The isDirectory skip in validateEntries must drop it BEFORE
+    // the whitelist check — otherwise its extensionless name ⇒ forbidden_extension.
+    const r = await publishBundle(ctx.base, 'proj', 'dirs', 'ok-site.zip');
+    expect(r.error).toBeUndefined();
+    expect(r.kind).toBe('bundle');
+
+    // A file that lived under the directory entry serves normally.
+    const css = await fetch(`${ctx.base}/proj/dirs/assets/site.css`);
+    expect(css.status).toBe(200);
+    expect(css.headers.get('content-type')).toBe('text/css; charset=utf-8');
   });
 
   it('ok-site: ?raw=1 at the bundle root ⇒ 404, checked BEFORE the redirect (rev-3)', async () => {

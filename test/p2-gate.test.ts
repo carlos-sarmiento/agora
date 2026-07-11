@@ -256,9 +256,10 @@ describe('P2 gate — MCP endpoint + tools (real serve, port 0)', () => {
       description: 'd',
       kind: 'bundle',
     });
-    // 'PK\x03\x04' magic present but not a real zip structure ⇒ yauzl
-    // cannot parse it ⇒ not_a_zip. The P2 'bundles not yet supported' stub
-    // is gone; full bundle behavior is covered by the P3 gate.
+    // Buffer.from('PK') is only 2 bytes, so isZipMagic's `length >= 4` gate
+    // fails and the magic check returns not_a_zip BEFORE yauzl is ever invoked
+    //. The P2 'bundles not yet supported' stub is gone; full bundle
+    // behavior is covered by the P3 gate.
     expect(r.error).toBe('not_a_zip');
   });
 

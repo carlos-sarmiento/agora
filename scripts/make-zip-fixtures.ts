@@ -9,7 +9,8 @@
 // dependency; keep this generator authoritative.
 //
 // Fixtures:
-//  - ok-site.zip        index.html + assets/site.css + assets/logo.png + assets/font.woff2
+//  - ok-site.zip        assets/ (explicit dir entry) + index.html + assets/site.css
+//                       + assets/logo.png + assets/font.woff2
 //  - slip.zip           one entry named `../evil.txt` (zip-slip; yauzl rejects)
 //  - bomb-count.zip     10 001 tiny entries (entry-count cap is 10 000)
 //  - forbidden-ext.zip  index.html + x.exe (.exe not whitelisted)
@@ -135,12 +136,15 @@ async function main(): Promise<void> {
     process.stdout.write(`  ${name.padEnd(20)} ${buf.byteLength} bytes\n`);
   };
 
-  // ok-site.zip — index.html + css + png + woff2 (all whitelisted). Directory
-  // entries are intentionally omitted; yauzl file entries carry their full
-  // path (`assets/site.css`) and extraction mkdir's their dirnames.
+  // ok-site.zip — index.html + css + png + woff2 (all whitelisted), plus an
+  // EXPLICIT `assets/` directory entry (trailing slash, no extension). yauzl
+  // reports it as a directory; validation/extraction must skip it —
+  // otherwise its extensionless name would trip the whitelist as
+  // forbidden_extension. This proves the isDirectory skip branch end to end.
   await write(
     'ok-site.zip',
     buildZip([
+      { name: 'assets/', data: Buffer.alloc(0) },
       { name: 'index.html', data: INDEX_HTML },
       { name: 'assets/site.css', data: SITE_CSS },
       { name: 'assets/logo.png', data: PNG_1x1 },
