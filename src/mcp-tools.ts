@@ -6,11 +6,13 @@
 // for single-file artifacts. kind:'bundle' is a P3 feature — it is stubbed here
 // with a clean `bad_request` (see BUNDLE STUB below); P3 replaces that branch.
 
+import { open } from 'node:fs/promises';
 import { z } from 'zod';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { Config } from './config.js';
 import { ArtifactError, StagedBytesGoneError, type ContentSource, type PublishInput, type Store } from './store.js';
 import { Staging, StagingError } from './staging.js';
+import { isZipMagic, ZipError } from './zip.js';
 import { extOf, isAllowed, normalizeName, validateName, validateProject, RESERVED_PROJECT_NAMES } from './names.js';
 import type { ArtifactMeta, GitOrigin } from './types.js';
 
@@ -55,6 +57,18 @@ function fail(code: ErrorCode, message: string, extras?: Record<string, unknown>
 /** metadata plus its `url`, derived from config.base_url + scheme. */
 function withUrl(meta: ArtifactMeta, baseUrl: string): ArtifactMeta & { url: string } {
   return { ...meta, url: `${baseUrl}/${meta.project}/${meta.name}` };
+}
+
+/** Read the first `n` bytes of a file (for the magic-byte gate on a `.bin`). */
+async function readHead(path: string, n: number): Promise<Buffer> {
+  const fh = await open(path, 'r');
+  try {
+    const buf = Buffer.alloc(n);
+    const { bytesRead } = await fh.read(buf, 0, n, 0);
+    return buf.subarray(0, bytesRead);
+  } finally {
+    await fh.close();
+  }
 }
 
 /**
@@ -165,13 +179,37 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
 
     const kind = args.kind ?? 'auto';
 
-    // BUNDLE STUB (P2): bundle publishing is P3. Reject cleanly so the contract
-    // is stable; P3 replaces this branch with yauzl extraction.
+    const core: PublishCore = {
+      project,
+      name,
+      description: args.description,
+      ttlDays,
+      overwrite: args.overwrite,
+      gitOrigin: args.git_origin,
+      kind,
+    };
+
+    // ---- kind: bundle ---------------------------------------
+    // A bundle's NAME needs no extension and any extension it has is ignored by
+    // the whitelist; the CONTENT must be a zip. Inline content is decoded
+    // to a Buffer (magic-checked here) and handed to the store as an in-memory
+    // ZipSource; an upload_handle reads the archive from its `.bin`. The store
+    // runs validation FIRST, then extracts — a rejection surfaces the exact
+    // ZipError code and (for staged bundles) leaves the handle claimable.
     if (kind === 'bundle') {
-      return fail('bad_request', 'bundles not yet supported');
+      if (args.upload_handle !== undefined) {
+        return handlePublishBundleFromHandle(args.upload_handle, core);
+      }
+      const inline = resolveInlineBuffer(args);
+      if ('content' in inline) return inline; // ToolResult (too_large)
+      if (!isZipMagic(inline.buffer)) {
+        return fail('not_a_zip', 'bundle content is not a zip (missing PK\\x03\\x04 magic)');
+      }
+      return publishToStore({ bundle: { buffer: inline.buffer } }, core);
     }
 
-    // kind auto: name MUST have a whitelisted extension. Extensionless ⇒
+    // ---- kind: auto -------------------------------------------------------
+    // name MUST have a whitelisted extension. Extensionless ⇒
     // forbidden_extension; unknown ext ⇒ forbidden_extension.
     const ext = extOf(name);
     if (ext === '') {
@@ -181,35 +219,41 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
       return fail('forbidden_extension', `extension not allowed: .${ext}`);
     }
 
-    const core: PublishCore = {
-      project,
-      name,
-      description: args.description,
-      ttlDays,
-      overwrite: args.overwrite,
-      gitOrigin: args.git_origin,
-    };
-
     // Resolve content to a Buffer. Inline caps per D27; upload handle per D25.
+    if (args.content_text !== undefined || args.content_base64 !== undefined) {
+      const inline = resolveInlineBuffer(args);
+      if ('content' in inline) return inline; // ToolResult (too_large)
+      return doPublish({ ...core, content: inline.buffer });
+    }
+    // upload_handle: read the staged bytes, publish, consume only on success.
+    return handlePublishFromHandle(args.upload_handle!, core);
+  }
+
+  /**
+   * Decode the single inline content source (content_text or content_base64) to
+   * a Buffer, enforcing the caps. Returns the Buffer or a `too_large`
+   * ToolResult. The caller has already ensured exactly one inline source is set
+   * (upload_handle is handled separately).
+   */
+  function resolveInlineBuffer(args: {
+    content_text?: string;
+    content_base64?: string;
+  }): { buffer: Buffer } | ToolResult {
     if (args.content_text !== undefined) {
       const buf = Buffer.from(args.content_text, 'utf8');
       if (buf.byteLength > 10 * 1024 * 1024) {
         return fail('too_large', 'content_text exceeds 10 MB');
       }
-      return doPublish({ ...core, content: buf });
+      return { buffer: buf };
     }
-    if (args.content_base64 !== undefined) {
-      if (args.content_base64.length > 70_000_000) {
-        return fail('too_large', 'content_base64 exceeds 70,000,000 characters');
-      }
-      const buf = Buffer.from(args.content_base64, 'base64');
-      if (buf.byteLength > config.max_inline_mb * 1024 * 1024) {
-        return fail('too_large', `decoded content exceeds ${config.max_inline_mb} MB`);
-      }
-      return doPublish({ ...core, content: buf });
+    if (args.content_base64!.length > 70_000_000) {
+      return fail('too_large', 'content_base64 exceeds 70,000,000 characters');
     }
-    // upload_handle: read the staged bytes, publish, consume only on success.
-    return handlePublishFromHandle(args.upload_handle!, core);
+    const buf = Buffer.from(args.content_base64!, 'base64');
+    if (buf.byteLength > config.max_inline_mb * 1024 * 1024) {
+      return fail('too_large', `decoded content exceeds ${config.max_inline_mb} MB`);
+    }
+    return { buffer: buf };
   }
 
   interface PublishCore {
@@ -219,6 +263,8 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
     ttlDays: number;
     overwrite?: boolean;
     gitOrigin?: GitOrigin;
+    /** 'auto' | 'bundle' — decides the stored kind. */
+    kind: 'auto' | 'bundle';
   }
 
   async function handlePublishFromHandle(handle: string, core: PublishCore): Promise<ToolResult> {
@@ -252,14 +298,53 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
     return result;
   }
 
+  /**
+   * Publish a bundle from an upload handle. Unlike the single-file
+   * rename-claim, a bundle's `.bin` is NOT moved: the store extracts it in
+   * place, and on overall success we `consume` the handle (delete `.bin` +
+   * record). validation runs FIRST inside the store, so any rejection
+   * (not_a_zip / zip_unsafe / forbidden_extension) leaves the `.bin` and record
+   * intact and the handle claimable — nothing is consumed on error.
+   */
+  async function handlePublishBundleFromHandle(handle: string, core: PublishCore): Promise<ToolResult> {
+    let binPath: string;
+    try {
+      binPath = staging.resolveForRead(handle).binPath;
+    } catch (e) {
+      if (e instanceof StagingError) return fail('bad_handle', e.message);
+      return fail('internal', e instanceof Error ? e.message : String(e));
+    }
+
+    // magic-byte gate BEFORE extraction — reads only the first 4 bytes, so
+    // an empty-zip (`PK\x05\x06`) or non-zip fails `not_a_zip` without opening
+    // the archive. On success the handle stays claimable (nothing consumed).
+    let head: Buffer;
+    try {
+      head = await readHead(binPath, 4);
+    } catch (e) {
+      return fail('internal', e instanceof Error ? e.message : String(e));
+    }
+    if (!isZipMagic(head)) {
+      return fail('not_a_zip', 'bundle content is not a zip (missing PK\\x03\\x04 magic)');
+    }
+
+    const result = await publishToStore({ bundle: { path: binPath } }, core);
+    // Consume (delete `.bin` + `.json` + record) ONLY on success.
+    if (!result.isError) {
+      await staging.consume(handle).catch(() => undefined);
+    }
+    return result;
+  }
+
   async function doPublish(p: PublishCore & { content: Buffer }): Promise<ToolResult> {
     return publishToStore({ content: p.content }, p);
   }
 
   /**
-   * Shared store.publish call for both inline (Buffer) and staged (rename-claim)
-   * content sources. kind is left undefined so store.kindFor() applies D21
-   * (.md ⇒ markdown, every other whitelisted ext ⇒ file).
+   * Shared store.publish call for inline (Buffer), staged (rename-claim), and
+   * bundle (zip-extract) content sources. `kind: 'auto'` is passed as undefined
+   * so store.kindFor() applies D21 (.md ⇒ markdown, every other whitelisted ext
+   * ⇒ file); `kind: 'bundle'` forces the bundle kind.
    */
   async function publishToStore(source: ContentSource, core: PublishCore): Promise<ToolResult> {
     const input: PublishInput = {
@@ -269,6 +354,7 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
       ttl_days: core.ttlDays,
       overwrite: core.overwrite,
       git_origin: core.gitOrigin,
+      kind: core.kind === 'bundle' ? 'bundle' : undefined,
       ...source,
     };
     try {
@@ -284,6 +370,8 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
     } catch (e) {
       // A lost rename-claim race (staged bytes already moved) ⇒ bad_handle.
       if (e instanceof StagedBytesGoneError) return fail('bad_handle', e.message);
+      // Bundle safety rejections carry their own code.
+      if (e instanceof ZipError) return fail(e.code, e.message);
       if (e instanceof ArtifactError) return fromArtifactError(e);
       throw e;
     }
@@ -380,7 +468,8 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
     },
   );
 
-  // repoDir + now are reserved for P3 (bundle extraction) / future clock reads.
+  // repoDir + now are threaded through McpDeps for future use (the store owns
+  // bundle extraction and paths, so P3 did not need them here).
   void repoDir;
   void now;
 

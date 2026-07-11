@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { GitOps } from '../src/gitops.js';
 import { Store } from '../src/store.js';
+import { DEFAULT_ALLOWED_EXTENSIONS } from '../src/names.js';
 
 export interface Harness {
   root: string;
@@ -63,7 +64,13 @@ export async function makeHarness(
   });
   await gitops.init();
 
-  const store = new Store({ gitops, repoDir, cacheDir, now });
+  const store = new Store({
+    gitops,
+    repoDir,
+    cacheDir,
+    config: { allowed_extensions: [...DEFAULT_ALLOWED_EXTENSIONS] },
+    now,
+  });
 
   return {
     root,

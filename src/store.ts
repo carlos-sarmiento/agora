@@ -8,6 +8,8 @@ import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promise
 import { dirname, join } from 'node:path';
 import type { GitOps } from './gitops.js';
 import { extOf, mimeFor } from './names.js';
+import type { Config } from './config.js';
+import { extractBundle, ZipError, type ZipSource } from './zip.js';
 import type { ArtifactKind, ArtifactMeta, GitOrigin } from './types.js';
 
 /** error codes reachable from store operations. */
@@ -45,17 +47,24 @@ export function isLive(meta: ArtifactMeta, now: number): boolean {
 }
 
 /**
- * Content source for a single-file publish. Exactly one variant:
+ * Content source for a publish. Exactly one variant:
  *  - `content` — an in-memory Buffer (inline text/base64, D27).
  *  - `staged`  — a file already on the shared volume, moved into the tree by an
  *    atomic `fs.rename` inside the mutex. The rename IS the
  *    claim: a second concurrent claim of the same file fails at rename (ENOENT).
  *    On a post-rename publish failure the file is renamed BACK to `staged.path`
  *    so the upload handle stays claimable.
+ *  - `bundle` — a zip to unpack as a static site. Validation runs
+ *    FIRST inside the mutex, then extraction writes into `{project}/{name}/`;
+ *    the source (a staged `.bin` or an inline Buffer) is NOT moved — for a
+ *    staged bundle the `.bin` is deleted only after a successful extraction and
+ *    the handle is consumed by the caller only on success (validation failure
+ *    leaves it claimable). `size_bytes` = summed extracted file bytes.
  */
 export type ContentSource =
   | { content: Buffer }
-  | { staged: { path: string; sizeBytes: number } };
+  | { staged: { path: string; sizeBytes: number } }
+  | { bundle: ZipSource };
 
 export type PublishInput = {
   project: string;
@@ -74,6 +83,8 @@ export interface StoreOptions {
   repoDir: string;
   /** Render cache root ({data_dir}/cache). Deletion paths only in P1. */
   cacheDir: string;
+  /** Whitelist source for bundle-entry validation. */
+  config: Pick<Config, 'allowed_extensions'>;
   now?: () => number;
 }
 
@@ -81,6 +92,7 @@ export class Store {
   private readonly gitops: GitOps;
   private readonly repoDir: string;
   private readonly cacheDir: string;
+  private readonly config: Pick<Config, 'allowed_extensions'>;
   private readonly now: () => number;
   /** Keyed `"{project}/{name}"`. */
   private readonly index = new Map<string, ArtifactMeta>();
@@ -89,6 +101,7 @@ export class Store {
     this.gitops = opts.gitops;
     this.repoDir = opts.repoDir;
     this.cacheDir = opts.cacheDir;
+    this.config = opts.config;
     this.now = opts.now ?? (() => Date.now());
   }
 
@@ -167,24 +180,12 @@ export class Store {
 
       const staged = 'staged' in input ? input.staged : undefined;
       const contentBuf = 'content' in input ? input.content : undefined;
-      const sizeBytes = staged ? staged.sizeBytes : contentBuf!.byteLength;
+      const bundle = 'bundle' in input ? input.bundle : undefined;
+      // A bundle ContentSource always means the bundle kind — the source and the
+      // stored kind are one invariant, independent of what input.kind says.
+      const kind = bundle ? 'bundle' : this.kindFor(input.name, input.kind);
 
       const nowIso = new Date(t).toISOString();
-      const meta: ArtifactMeta = {
-        schema: 1,
-        project: input.project,
-        name: input.name,
-        kind: this.kindFor(input.name, input.kind),
-        // overwrite with omitted description keeps the previous one (§3a)
-        description: input.description ?? (isOverwrite ? existing!.description : ''),
-        agent: identity,
-        content_type: mimeFor(extOf(input.name)),
-        size_bytes: sizeBytes,
-        created_at: isOverwrite ? existing!.created_at : nowIso,
-        updated_at: nowIso,
-        expires_at: new Date(t + input.ttl_days * 86_400_000).toISOString(),
-        git_origin: input.git_origin ?? null,
-      };
 
       const artifactRel = this.artifactPath(input.project, input.name);
       const sidecarRel = this.sidecarPath(input.project, input.name);
@@ -193,8 +194,9 @@ export class Store {
 
       // Tracks whether the staged file has been renamed into the tree yet, so
       // the rollback path knows to move it back to staging and keep the
-      // upload handle claimable.
+      // upload handle claimable. Bundles never rename their source.
       let renamed = false;
+      let meta: ArtifactMeta;
 
       try {
         // old cache goes BEFORE new content, on overwrite AND on
@@ -206,25 +208,62 @@ export class Store {
           await rm(join(this.repoDir, artifactRel), { recursive: true, force: true });
         }
 
-        await mkdir(dirname(abs), { recursive: true });
-        if (staged) {
-          // The rename IS the claim: staging and the repo
-          // share the volume, so this is atomic and free. A second concurrent
-          // claim of the same handle finds the `.bin` gone: the rename fails
-          // with ENOENT ⇒ StagedBytesGoneError ⇒ bad_handle upstream. This must
-          // be the ONLY move of these bytes.
-          try {
-            await rename(staged.path, abs);
-          } catch (e) {
-            if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
-              throw new StagedBytesGoneError(`staged bytes already claimed: ${staged.path}`);
-            }
-            throw e;
-          }
-          renamed = true;
+        // size_bytes + content_type depend on the kind: a bundle's size
+        // is the sum of its extracted files, its type is HTML; a file's size is
+        // the byte count and its type is the D28 MIME for its extension.
+        let sizeBytes: number;
+        let contentType: string;
+
+        if (bundle) {
+          // validation runs FIRST inside extractBundle — nothing is
+          // written until the whole archive passes. A validation failure (or a
+          // mid-extraction fault) throws before the sidecar exists; the catch
+          // below rolls back any partial tree and the staged `.bin` is never
+          // touched (the caller keeps the handle claimable). The source is NOT
+          // deleted here — the caller consumes it only on overall success.
+          const { sizeBytes: extracted } = await extractBundle(bundle, abs, this.config);
+          sizeBytes = extracted;
+          contentType = 'text/html; charset=utf-8';
         } else {
-          await writeFile(abs, contentBuf!);
+          sizeBytes = staged ? staged.sizeBytes : contentBuf!.byteLength;
+          contentType = mimeFor(extOf(input.name));
+          await mkdir(dirname(abs), { recursive: true });
+          if (staged) {
+            // The rename IS the claim: staging and the repo
+            // share the volume, so this is atomic and free. A second concurrent
+            // claim of the same handle finds the `.bin` gone: the rename fails
+            // with ENOENT ⇒ StagedBytesGoneError ⇒ bad_handle upstream. This
+            // must be the ONLY move of these bytes.
+            try {
+              await rename(staged.path, abs);
+            } catch (e) {
+              if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
+                throw new StagedBytesGoneError(`staged bytes already claimed: ${staged.path}`);
+              }
+              throw e;
+            }
+            renamed = true;
+          } else {
+            await writeFile(abs, contentBuf!);
+          }
         }
+
+        meta = {
+          schema: 1,
+          project: input.project,
+          name: input.name,
+          kind,
+          // overwrite with omitted description keeps the previous one (§3a)
+          description: input.description ?? (isOverwrite ? existing!.description : ''),
+          agent: identity,
+          content_type: contentType,
+          size_bytes: sizeBytes,
+          created_at: isOverwrite ? existing!.created_at : nowIso,
+          updated_at: nowIso,
+          expires_at: new Date(t + input.ttl_days * 86_400_000).toISOString(),
+          git_origin: input.git_origin ?? null,
+        };
+
         await this.writeSidecar(meta); // sidecar LAST — recovery marker
 
         await this.gitops.addAll(touched);
@@ -242,6 +281,11 @@ export class Store {
         // A lost rename-claim race is bad_handle, not a server fault — surface
         // it unwrapped (renamed is false here, so nothing was moved back).
         if (e instanceof StagedBytesGoneError) throw e;
+        // Bundle safety rejections (not_a_zip / zip_unsafe / forbidden_extension)
+        // are domain outcomes with their own codes — surface them unwrapped
+        // so a bad archive never reads as an `internal` server fault, and (for
+        // staged bundles) the handle stays claimable (the source was untouched).
+        if (e instanceof ZipError) throw e;
         const msg = e instanceof Error ? e.message : String(e);
         throw new ArtifactError('internal', `publish failed: ${msg}`);
       }

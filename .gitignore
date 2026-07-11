@@ -1,3 +1,7 @@
 node_modules/
 dist/
 *.log
+
+# Generated zip fixtures (scripts/make-zip-fixtures.ts is authoritative; the P3
+# suite regenerates them in beforeAll). bomb-count.zip alone is ~1 MB.
+test/fixtures/zip/

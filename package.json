@@ -20,10 +20,12 @@
     "hono": "^4.12.29",
     "simple-git": "^3.36.0",
     "yaml": "^2.9",
+    "yauzl": "^3.4.0",
     "zod": "^3.25"
   },
   "devDependencies": {
     "@types/node": "^24",
+    "@types/yauzl": "^3.4.0",
     "tsx": "^4",
     "typescript": "^5.9",
     "vitest": "^3"

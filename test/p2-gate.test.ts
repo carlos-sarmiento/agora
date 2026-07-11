@@ -59,7 +59,7 @@ async function boot(opts: { claimMinutes?: number } = {}): Promise<Ctx> {
 
   const gitops = new GitOps({ repoDir, branch: 'master', now });
   await gitops.init();
-  const store = new Store({ gitops, repoDir, cacheDir: join(root, 'cache'), now });
+  const store = new Store({ gitops, repoDir, cacheDir: join(root, 'cache'), config, now });
   const staging = new Staging({
     stagingDir: join(root, 'staging'),
     claimMinutes: config.staging_claim_minutes,
@@ -248,7 +248,7 @@ describe('P2 gate — MCP endpoint + tools (real serve, port 0)', () => {
     expect(r.error).toBe('reserved_name');
   });
 
-  it('kind:bundle ⇒ bad_request (P2 stub; P3 replaces)', async () => {
+  it('kind:bundle ⇒ not_a_zip (P3 replaced the P2 stub)', async () => {
     const r = await call(ctx.base, 'publish_artifact', {
       project: 'p2',
       name: 'site',
@@ -256,8 +256,10 @@ describe('P2 gate — MCP endpoint + tools (real serve, port 0)', () => {
       description: 'd',
       kind: 'bundle',
     });
-    expect(r.error).toBe('bad_request');
-    expect(r.message).toMatch(/bundle/i);
+    // 'PK\x03\x04' magic present but not a real zip structure ⇒ yauzl
+    // cannot parse it ⇒ not_a_zip. The P2 'bundles not yet supported' stub
+    // is gone; full bundle behavior is covered by the P3 gate.
+    expect(r.error).toBe('not_a_zip');
   });
 
   it('conflict carries existing metadata; overwrite:true succeeds', async () => {

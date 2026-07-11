@@ -49,7 +49,7 @@ async function main(): Promise<void> {
   });
   await gitops.init();
 
-  const store = new Store({ gitops, repoDir, cacheDir, now });
+  const store = new Store({ gitops, repoDir, cacheDir, config, now });
   const staging = new Staging({
     stagingDir,
     claimMinutes: config.staging_claim_minutes,
