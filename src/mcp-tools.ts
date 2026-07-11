@@ -2,9 +2,8 @@
 // shapes declare TYPES only (everything but project/name optional); the
 // handlers do ALL domain validation and return machine-parseable errors.
 //
-// P2 scope: inline content (content_text / content_base64) and upload handles
-// for single-file artifacts. kind:'bundle' is a P3 feature — it is stubbed here
-// with a clean `bad_request` (see BUNDLE STUB below); P3 replaces that branch.
+// Content arrives inline (content_text / content_base64) or via an upload
+// handle; kind:'bundle' unpacks a zip through the store's atomic claim path.
 
 import { z } from 'zod';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -423,7 +422,7 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
         return ok({ project: meta.project, name: meta.name, expires_at: meta.expires_at });
       } catch (e) {
         if (e instanceof ArtifactError) return fromArtifactError(e);
-        throw e;
+        return fail('internal', e instanceof Error ? e.message : String(e));
       }
     },
   );
@@ -445,7 +444,7 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
         return ok({ deleted: true, project: names.project, name: names.name });
       } catch (e) {
         if (e instanceof ArtifactError) return fromArtifactError(e);
-        throw e;
+        return fail('internal', e instanceof Error ? e.message : String(e));
       }
     },
   );

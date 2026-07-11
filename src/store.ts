@@ -103,7 +103,7 @@ export type PublishInput = {
 export interface StoreOptions {
   gitops: GitOps;
   repoDir: string;
-  /** Render cache root ({data_dir}/cache). Deletion paths only in P1. */
+  /** Render cache root ({data_dir}/cache) — written by the renderer, deleted here. */
   cacheDir: string;
   /** Whitelist source for bundle-entry validation. */
   config: Pick<Config, 'allowed_extensions'>;
@@ -173,8 +173,8 @@ export class Store {
   }
 
   /**
-   * Render-cache deletion hook. P1 only deletes; cache WRITING is
-   * P4 — later phases extend this to cover whatever files the renderer emits.
+   * Render-cache deletion hook — removes every file the renderer
+   * emits for an artifact (.body.html, .toc.json).
    */
   async deleteCache(project: string, name: string): Promise<void> {
     for (const suffix of ['.body.html', '.toc.json']) {
