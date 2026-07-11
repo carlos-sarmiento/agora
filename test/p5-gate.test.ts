@@ -30,7 +30,7 @@ import { Staging } from '../src/staging.js';
 import { buildApp } from '../src/server.js';
 import { loadConfig } from '../src/config.js';
 import { createRenderer, type Renderer } from '../src/render.js';
-import type { Sweeper } from '../src/sweeper.js';
+import { Sweeper } from '../src/sweeper.js';
 import { pollUntil } from './harness.js';
 
 const TOKEN = 'p5-token-0123456789abcd';
@@ -159,7 +159,7 @@ describe('P5 gate — expiry across read surfaces + sweep', () => {
     const bodyCache = join(ctx.cacheDir, 'p5', 'doc.md.body.html');
     expect(existsSync(bodyCache)).toBe(true);
 
-    // Advance past expiry (25h > 1d? no — 25h < 24h is false: 25h > 24h). 25h expires a 1d ttl.
+    // Advance 25h — one hour past the 1-day TTL, so the artifact is now expired.
     ctx.advance(25 * 60 * 60 * 1000);
 
     // BEFORE the sweep (still in the index, but expired):
@@ -336,5 +336,51 @@ describe('P5 gate — sweeper interval wiring', () => {
     // The interval-fired sweep expired the artifact (git rm + expire commit).
     expect(gitLog(ctx.repoDir).some((m) => m.startsWith('expire:'))).toBe(true);
     expect(existsSync(join(ctx.repoDir, 'p5', 'ephemeral.txt'))).toBe(false);
+  });
+
+  it('re-entrancy guard: a slow sweep is not re-entered while in flight, then resumes', async () => {
+    // A deferred store.sweep() lets us hold one sweep "in flight" across many
+    // interval ticks. The guard must ensure exactly ONE runSweep is active until
+    // that first sweep resolves — a wedged git otherwise queues sweeps unbounded.
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let sweepStarts = 0;
+    const fakeStore = {
+      sweep: async (): Promise<number> => {
+        sweepStarts += 1;
+        await gate; // block until released
+        return 0;
+      },
+    } as unknown as Store;
+    let purges = 0;
+    const fakeStaging = {
+      purge: async (): Promise<void> => {
+        purges += 1;
+      },
+    } as unknown as Staging;
+
+    const sweeper = new Sweeper({ store: fakeStore, staging: fakeStaging, now: () => Date.now() });
+    try {
+      sweeper.start(20); // fast interval; will tick several times during the block
+      // Let the timer fire many times while the first sweep is wedged.
+      await pollUntil(() => sweepStarts >= 1, 2_000, 'first sweep never started');
+      await new Promise((r) => setTimeout(r, 200)); // ~10 ticks at 20ms
+
+      // Despite the repeated ticks, only ONE sweep started (guard held).
+      expect(sweepStarts).toBe(1);
+      expect(purges).toBe(0); // staging.purge hasn't run — sweep still blocked
+      expect(sweeper.lastSweepAt).toBeNull(); // stamp only set after completion
+
+      // Release the wedged sweep; it completes normally and later ticks resume.
+      release();
+      await pollUntil(() => sweeper.lastSweepAt !== null, 2_000, 'sweep never completed after release');
+      expect(purges).toBeGreaterThanOrEqual(1); // staging.purge ran after unblock
+      // A subsequent tick fires a fresh sweep (guard cleared).
+      await pollUntil(() => sweepStarts >= 2, 2_000, 'guard did not clear for the next tick');
+    } finally {
+      sweeper.stop();
+    }
   });
 });

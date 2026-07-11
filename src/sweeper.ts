@@ -30,6 +30,8 @@ export class Sweeper {
   /** ISO string of the last completed sweep, or null before the first. */
   private lastSweepAtIso: string | null = null;
   private timer: NodeJS.Timeout | null = null;
+  /** Guards the interval callback against overlapping fires (see start()). */
+  private sweeping = false;
 
   constructor(deps: SweeperDeps) {
     this.store = deps.store;
@@ -60,14 +62,26 @@ export class Sweeper {
    * intervalMs).unref()`. Idempotent — a second call is a no-op while a timer is
    * already installed. Does NOT run an immediate sweep (the boot sweep, step
    * 4, is a separate explicit `runSweep()` before the server starts).
+   *
+   * Re-entrancy guard: the callback skips a fire while a prior sweep is still in
+   * flight. Without it, a wedged git (store.sweep blocked on the mutex) would let
+   * ticks queue unbounded runSweep()s that then interleave their staging.purge.
+   * The guard lives ONLY here — runSweep() stays guard-free so boot (step 4)
+   * and tests always get a real promise that resolves on the actual sweep.
    */
   start(intervalMs: number = SWEEP_INTERVAL_MS): void {
     if (this.timer) return;
     this.timer = setInterval(() => {
+      if (this.sweeping) return; // a prior fire is still sweeping — skip this tick.
+      this.sweeping = true;
       // A fired interval must never surface an unhandled rejection.
-      void this.runSweep().catch((err: unknown) => {
-        console.error(`sweep failed: ${err instanceof Error ? err.message : String(err)}`);
-      });
+      void this.runSweep()
+        .catch((err: unknown) => {
+          console.error(`sweep failed: ${err instanceof Error ? err.message : String(err)}`);
+        })
+        .finally(() => {
+          this.sweeping = false;
+        });
     }, intervalMs);
     // unref so the timer never keeps the process alive.
     this.timer.unref();
