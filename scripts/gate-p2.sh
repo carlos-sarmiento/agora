@@ -5,23 +5,16 @@
 set -euo pipefail
 
 ACCEPT='application/json, text/event-stream'
-TOKEN='gate-token-0123456789abcd'
-BASE='http://127.0.0.1:8711'
+# BASE and TOKEN are overridable via env so the SAME assertions can run against
+# a container (P6 gate) instead of a locally-booted dev server. Defaults keep
+# the standalone P2 behavior unchanged. GATE_EXTERNAL=1 skips the dev-server
+# boot and points every curl at an already-running server (the container).
+TOKEN="${GATE_TOKEN:-gate-token-0123456789abcd}"
+BASE="${GATE_BASE:-http://127.0.0.1:8711}"
 MCP="$BASE/mcp"
 UP="$BASE/upload"
 
 WORK="$(mktemp -d)"
-CONFIG="$WORK/config.yaml"
-cat >"$CONFIG" <<YAML
-base_url: $BASE
-port: 8711
-data_dir: $WORK
-default_ttl_days: 7
-max_ttl_days: 30
-agents:
-  - name: gate-agent
-    token: $TOKEN
-YAML
 
 fail() { echo "GATE FAIL: $*" >&2; cleanup; exit 1; }
 pass() { echo "  ok: $*"; }
@@ -33,17 +26,37 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Boot the dev server.
-ARTIFACTS_CONFIG="$CONFIG" npx tsx src/main.ts >"$WORK/server.log" 2>&1 &
-SERVER_PID=$!
+if [ "${GATE_EXTERNAL:-0}" != "1" ]; then
+  CONFIG="$WORK/config.yaml"
+  cat >"$CONFIG" <<YAML
+base_url: $BASE
+port: 8711
+data_dir: $WORK
+default_ttl_days: 7
+max_ttl_days: 30
+agents:
+  - name: gate-agent
+    token: $TOKEN
+YAML
 
-# Wait for readiness.
+  # Boot the dev server.
+  ARTIFACTS_CONFIG="$CONFIG" npx tsx src/main.ts >"$WORK/server.log" 2>&1 &
+  SERVER_PID=$!
+fi
+
+# Wait for readiness (works for both the local boot and an external container).
 for i in $(seq 1 50); do
   if curl -sf -o /dev/null "$BASE/nope" 2>/dev/null || curl -s -o /dev/null "$BASE/nope" 2>/dev/null; then
     break
   fi
   sleep 0.2
-  [ "$i" = "50" ] && fail "server did not start; log:\n$(cat "$WORK/server.log")"
+  if [ "$i" = "50" ]; then
+    if [ -n "$SERVER_PID" ]; then
+      fail "server did not start; log:\n$(cat "$WORK/server.log")"
+    else
+      fail "server at $BASE did not become ready"
+    fi
+  fi
 done
 
 mcp() {

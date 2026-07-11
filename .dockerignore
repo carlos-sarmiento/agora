@@ -1,0 +1,16 @@
+# Keep the build context small and reproducible: node_modules and dist are
+# rebuilt inside the image (npm ci + npm run build). Everything below is either
+# regenerated, host-only, or irrelevant to the runtime image.
+node_modules
+dist
+.git
+*.log
+test
+scripts
+docs
+skill
+README.md
+docker-compose.example.yaml
+config.example.yaml
+.dockerignore
+Dockerfile
