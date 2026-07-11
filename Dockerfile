@@ -22,11 +22,12 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 COPY --from=build /app/dist ./dist
 COPY public ./public
-# COPY preserves build-context file modes; a CI checkout with a restrictive
-# umask produces root-only files that an arbitrary --user (D-any-UID) can't
-# read. Normalize the COPY'd paths only — node_modules is created in-image by
-# npm ci and already world-readable; chmodding it would bloat a whole layer.
-RUN chmod -R a+rX dist public package.json package-lock.json
+# The CI builder daemon runs with a restrictive umask, so EVERYTHING created
+# during the build (the /app WORKDIR itself, npm-ci'd node_modules, COPY'd
+# files) can land group-only — unreadable by an arbitrary --user. Normalize
+# the whole tree; do NOT narrow this to the COPY'd paths (tried once: /app and
+# node_modules stayed 750/770 on CI even though local builds looked fine).
+RUN chmod -R a+rX /app
 VOLUME /data
 EXPOSE 8700
 CMD ["node", "dist/main.js"]
