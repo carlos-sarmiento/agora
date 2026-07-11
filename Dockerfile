@@ -14,8 +14,13 @@ RUN npm run build
 # --- runtime stage: git + ssh for simple-git, prod deps only ---
 FROM node:alpine
 # simple-git shells out to `git`; SSH pushes need openssh-client. Without these
-# the async push loop dies at runtime.
-RUN apk add --no-cache git openssh-client
+# the async push loop dies at runtime. The find+chmod in the SAME layer
+# is load-bearing: the CI builder's umask makes apk-installed files group-only
+# (git landed 750 ⇒ spawn EACCES for non-root users). Only files missing o+r
+# are touched so already-correct files (incl. the 148MB node binary) are not
+# duplicated into this layer.
+RUN apk add --no-cache git openssh-client \
+ && find /usr /etc/ssl /etc/ssh ! -perm -o+r -exec chmod a+rX {} +
 WORKDIR /app
 ENV NODE_ENV=production
 COPY package.json package-lock.json ./
