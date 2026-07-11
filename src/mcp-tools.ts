@@ -95,7 +95,7 @@ function fromArtifactError(e: ArtifactError): ToolResult {
  */
 export function buildMcpServer(identity: string, deps: McpDeps, version: string): McpServer {
   const { config, store, staging, repoDir, now } = deps;
-  const server = new McpServer({ name: 'artifacts', version });
+  const server = new McpServer({ name: 'agora', version });
 
   // ---- publish_artifact ---------------------------------------------------
   server.registerTool(
@@ -103,7 +103,7 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
     {
       title: 'Publish artifact',
       description:
-        "Publish a file to the Artifacts host and get a shareable URL. Provide exactly one of content_text (raw text), content_base64 (≤50MB decoded), or upload_handle (from POST {base_url}/upload — send raw bytes with your bearer token, response gives the handle). kind:'bundle' unpacks a zip as a static site served at the artifact URL. description is required on first publish. If project/name already exists you get a conflict error carrying the existing artifact's metadata — pass overwrite:true only after confirming you want to replace it. TTL defaults to 7 days, max 30.",
+        "Publish a file to the Agora host and get a shareable URL. Provide exactly one of content_text (raw text), content_base64 (≤50MB decoded), or upload_handle (from POST {base_url}/upload — send raw bytes with your bearer token, response gives the handle). kind:'bundle' unpacks a zip as a static site served at the artifact URL. description is required on first publish. If project/name already exists you get a conflict error carrying the existing artifact's metadata — pass overwrite:true only after confirming you want to replace it. TTL defaults to 7 days, max 30.",
       inputSchema: {
         project: z.string(),
         name: z.string(),

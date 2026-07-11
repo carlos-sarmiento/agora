@@ -40,7 +40,7 @@ agents:
 YAML
 
   # Boot the dev server.
-  ARTIFACTS_CONFIG="$CONFIG" npx tsx src/main.ts >"$WORK/server.log" 2>&1 &
+  AGORA_CONFIG="$CONFIG" npx tsx src/main.ts >"$WORK/server.log" 2>&1 &
   SERVER_PID=$!
 fi
 

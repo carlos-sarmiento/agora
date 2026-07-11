@@ -1,17 +1,17 @@
-# Example compose file for the Artifacts host.
+# Example compose file for the Agora host.
 # Copy to docker-compose.yaml, drop your config + tokens into ./data/config/
 # (see config.example.yaml), then `docker compose up -d`.
 
 services:
-  artifacts:
+  agora:
     build: .
     # Or pull a prebuilt image instead of building:
-    # image: artifacts:latest
+    # image: agora:latest
     restart: unless-stopped
     ports:
       - "8700:8700"
     volumes:
       # Persists the git working tree, render cache, staging, and config across
       # restarts. The index is rebuilt from sidecars on boot, so a restart
-      # never loses artifacts. Put artifacts.yaml at ./data/config/artifacts.yaml.
+      # never loses artifacts. Put agora.yaml at ./data/config/agora.yaml.
       - ./data:/data

@@ -1,4 +1,4 @@
-# Artifacts
+# Agora
 
 A single Node 24 / TypeScript service that stores files behind stable URLs and
 hands agents a shareable link. One process serves three surfaces:
@@ -30,8 +30,8 @@ unauthenticated; only publishing requires a token.
 ```bash
 # 1. Prepare a data volume with your config.
 mkdir -p data/config
-cp config.example.yaml data/config/artifacts.yaml
-# edit data/config/artifacts.yaml: set base_url and a real agent token (>= 16 chars)
+cp config.example.yaml data/config/agora.yaml
+# edit data/config/agora.yaml: set base_url and a real agent token (>= 16 chars)
 
 # 2. Build and run.
 docker build -t artifacts .
@@ -42,8 +42,8 @@ cp docker-compose.example.yaml docker-compose.yaml
 docker compose up -d
 ```
 
-The container reads its config from `/data/config/artifacts.yaml` by default
-(`$ARTIFACTS_CONFIG` overrides the path). The `/data` volume holds the git repo,
+The container reads its config from `/data/config/agora.yaml` by default
+(`$AGORA_CONFIG` overrides the path). The `/data` volume holds the git repo,
 render cache, staging area, and config, so a `docker restart` never loses
 artifacts — the in-memory index is rebuilt from the sidecars on boot.
 
@@ -52,14 +52,14 @@ artifacts — the in-memory index is rebuilt from the sidecars on boot.
 ```bash
 npm ci
 npm run build
-ARTIFACTS_CONFIG=./data/config/artifacts.yaml npm start
+AGORA_CONFIG=./data/config/agora.yaml npm start
 # or, for development with reload:
-ARTIFACTS_CONFIG=./data/config/artifacts.yaml npm run dev
+AGORA_CONFIG=./data/config/agora.yaml npm run dev
 ```
 
 ## Configuration
 
-One YAML file at `$ARTIFACTS_CONFIG` (default `/data/config/artifacts.yaml`),
+One YAML file at `$AGORA_CONFIG` (default `/data/config/agora.yaml`),
 validated with zod at boot; an invalid config prints `config error: {path}:
 {issue}` to stderr and exits 1. `config.example.yaml` ships these defaults.
 
@@ -110,7 +110,7 @@ Add the MCP endpoint to `.mcp.json` (or your Claude Code MCP settings). The
 }
 ```
 
-The `skill/artifacts/SKILL.md` skill teaches an agent when and how to publish.
+The `skill/agora/SKILL.md` skill teaches an agent when and how to publish.
 
 ## curl examples
 

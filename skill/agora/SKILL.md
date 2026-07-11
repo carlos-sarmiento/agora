@@ -1,11 +1,11 @@
 ---
-name: artifacts
-description: Publish a file, doc, image, or static site to the Artifacts host and get back a shareable URL to hand to the human. Use whenever you produce or are handed content the human will want to open, read, or link — a rendered markdown doc, a report, a diagram, a screenshot, a data file, or a folder of HTML. Triggers on "publish this", "share this", "give me a link to…", "put this somewhere I can open it", "host this", "read this doc" moments, or any time you'd otherwise paste a wall of content the human would rather click.
+name: agora
+description: Publish a file, doc, image, or static site to the Agora host and get back a shareable URL to hand to the human. Use whenever you produce or are handed content the human will want to open, read, or link — a rendered markdown doc, a report, a diagram, a screenshot, a data file, or a folder of HTML. Triggers on "publish this", "share this", "give me a link to…", "put this somewhere I can open it", "host this", "read this doc" moments, or any time you'd otherwise paste a wall of content the human would rather click.
 ---
 
-# artifacts
+# agora
 
-The Artifacts host stores files behind stable URLs. Markdown is rendered (Shiki
+The Agora host stores files behind stable URLs. Markdown is rendered (Shiki
 highlighting, TOC, callouts, mermaid); images/video/audio get viewers; a zip can
 be unpacked into a browsable static site. You talk to it over MCP (five tools)
 plus one raw HTTP upload endpoint for big files. Everything is bearer-token

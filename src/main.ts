@@ -23,7 +23,7 @@ function readVersion(): string {
 }
 
 async function main(): Promise<void> {
-  const configPath = process.env.ARTIFACTS_CONFIG ?? '/data/config/artifacts.yaml';
+  const configPath = process.env.AGORA_CONFIG ?? '/data/config/agora.yaml';
 
   let config;
   try {

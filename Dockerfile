@@ -1,4 +1,4 @@
-# Artifacts host — multi-stage build.
+# Agora host — multi-stage build.
 # Base image uses a FLOATING tag (node:alpine), never a digest or version pin:
 # images pick up upstream patches automatically.
 

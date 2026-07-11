@@ -94,7 +94,7 @@ ${opts.headExtra ?? ''}
 <body>
 <header class="topbar">
   <div class="topbar-left">
-    <a class="home" href="/">Artifacts</a>
+    <a class="home" href="/">Agora</a>
     ${opts.headerTitle ? `<span class="crumb">${opts.headerTitle}</span>` : ''}
   </div>
   <div class="topbar-right">

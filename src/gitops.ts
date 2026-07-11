@@ -97,8 +97,8 @@ export class GitOps {
     if (fresh) {
       await this.git.raw(['init', '-b', this.branch]);
     }
-    await this.git.addConfig('user.name', 'artifacts');
-    await this.git.addConfig('user.email', 'artifacts@localhost');
+    await this.git.addConfig('user.name', 'agora');
+    await this.git.addConfig('user.email', 'agora@localhost');
     if (fresh) {
       await this.git.commit('init: artifacts repository', undefined, { '--allow-empty': null });
     }

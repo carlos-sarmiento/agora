@@ -38,7 +38,7 @@ trap cleanup EXIT
 npx tsx scripts/make-p4-fixtures.ts >/dev/null 2>&1 || fail "fixture generation failed"
 
 # Boot the dev server.
-ARTIFACTS_CONFIG="$CONFIG" npx tsx src/main.ts >"$WORK/server.log" 2>&1 &
+AGORA_CONFIG="$CONFIG" npx tsx src/main.ts >"$WORK/server.log" 2>&1 &
 SERVER_PID=$!
 
 # Wait for readiness (dashboard at /).

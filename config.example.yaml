@@ -1,4 +1,4 @@
-# /data/config/artifacts.yaml — config.example.yaml ships these defaults
+# /data/config/agora.yaml — config.example.yaml ships these defaults
 base_url: http://localhost:8700     # REQUIRED; validator strips trailing slash
 port: 8700
 data_dir: /data                     # repo at {data_dir}/artifacts, cache/, staging/

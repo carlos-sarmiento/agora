@@ -72,7 +72,7 @@ export function dashboardPage(metas: ArtifactMeta[], now: number): string {
 
   const body = `<div class="dash">
 <div class="dash-head">
-  <h1>Artifacts</h1>
+  <h1>Agora</h1>
   <input type="search" class="filter" data-filter placeholder="Filter…" aria-label="Filter artifacts">
 </div>
 ${empty}
@@ -89,5 +89,5 @@ ${rows}
 </table>
 </div>`;
 
-  return layout({ title: 'Artifacts', body });
+  return layout({ title: 'Agora', body });
 }

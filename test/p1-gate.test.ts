@@ -96,7 +96,7 @@ describe('(a) publish text artifact', () => {
     // exact commit message
     expect(h.lastCommitMessage()).toBe('publish: team/design-review.md by example-agent');
     // committer identity
-    expect(repoGit(h.repoDir, 'log', '-1', '--pretty=%cn <%ce>')).toBe('artifacts <artifacts@localhost>');
+    expect(repoGit(h.repoDir, 'log', '-1', '--pretty=%cn <%ce>')).toBe('agora <agora@localhost>');
 
     // Bare remote receives the commit (poll <= 5 s, backoffBaseMs: 100 injected in harness)
     await pollUntil(() => h.remoteRev() === h.repoRev(), 5000, 'remote receives publish commit');
