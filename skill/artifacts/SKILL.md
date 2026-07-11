@@ -78,6 +78,15 @@ curl -s -X POST "$BASE_URL/upload" \
 
 Then `publish_artifact{ project, name, upload_handle: "6f1c…", description }`.
 
+## Allowed file types
+
+The `name`'s extension must be on the server's whitelist, which defaults to `md
+txt html css js json csv png jpg jpeg gif webp svg mp4 webm mp3 wav pdf zip ico
+woff woff2` — a file whose extension is not allowed (e.g. `.py`, `.yaml`,
+`.toml`, `.sh`) is rejected with `forbidden_extension` unless the server config
+enables it. If you need to publish such a file, give it a `.txt` name (it will
+render in the code viewer) or ask the human to add the extension to the config.
+
 ## Bundles (static sites)
 
 Zip a folder of `index.html` + assets, upload it, and publish with
