@@ -506,8 +506,9 @@ export class Store {
 
   /**
    * Sweep: one commit for all expired artifacts, message
-   * `expire: {n} artifact(s): {list}` capped at 5 names then `…`.
-   * (Staging purge is wired in P2 with staging.ts.)
+   * `expire: {n} artifact(s): {list}` capped at 5 names then `…`. The staging
+   * purge half of the sweep is composed by the Sweeper (src/sweeper.ts), which calls
+   * this and then `staging.purge()` as one sweep unit and stamps last_sweep_at.
    */
   sweep(): Promise<number> {
     return this.gitops.withMutex(async () => {

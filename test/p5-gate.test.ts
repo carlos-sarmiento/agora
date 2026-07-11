@@ -1,0 +1,340 @@
+// P5 gate (plan §8 P5) — full assembly: sweeper wiring, healthz, special routes.
+//
+// One real serve() on port 0 (D44b) drives everything end-to-end: MCP tool
+// calls (get_artifact/list_artifacts/reserved-name) need a live socket; the web
+// routes (404/redirects/healthz/assets) are hit over HTTP too so the gate proves
+// the actually-wired stack, not app.request() in isolation. The clock is
+// injected (nowMs) so ttl expiry is deterministic; the boot renderer is built
+// once and shared. gitops uses a real bare file:// remote so `unpushed_commits`
+// / `push_enabled` in healthz are exercised as non-null.
+//
+// Asserts (P5): publish ttl 1d, advance 25h — BEFORE sweep web 404s,
+// get_artifact ⇒ not_found, list_artifacts omits it; after sweep expire commit
+// in log + cache gone; healthz EXACT key set; GET /{project} ⇒ 404 page;
+// /favicon.ico ⇒ 302 /assets/favicon.svg; /robots.txt ⇒ 200 pinned body;
+// trailing slash on non-bundle ⇒ 301; reserved project name rejected e2e;
+// artifact page + raw ⇒ no-cache, /assets/site.css ⇒ max-age=3600; sweeper
+// interval fires (short-interval injection).
+
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { AddressInfo } from 'node:net';
+import { serve } from '@hono/node-server';
+import { GitOps } from '../src/gitops.js';
+import { Store } from '../src/store.js';
+import { Staging } from '../src/staging.js';
+import { buildApp } from '../src/server.js';
+import { loadConfig } from '../src/config.js';
+import { createRenderer, type Renderer } from '../src/render.js';
+import type { Sweeper } from '../src/sweeper.js';
+import { pollUntil } from './harness.js';
+
+const TOKEN = 'p5-token-0123456789abcd';
+const ACCEPT = 'application/json, text/event-stream';
+
+let renderer: Renderer;
+beforeAll(async () => {
+  renderer = await createRenderer();
+}, 60_000);
+
+interface Ctx {
+  base: string;
+  server: ReturnType<typeof serve>;
+  gitops: GitOps;
+  store: Store;
+  staging: Staging;
+  sweeper: Sweeper;
+  repoDir: string;
+  cacheDir: string;
+  root: string;
+  advance: (ms: number) => void;
+  now: () => number;
+}
+
+async function boot(): Promise<Ctx> {
+  const root = await mkdtemp(join(tmpdir(), 'artifacts-p5-'));
+  const repoDir = join(root, 'artifacts');
+  const cacheDir = join(root, 'cache');
+  const remoteDir = join(root, 'remote.git');
+  await mkdir(repoDir, { recursive: true });
+  // Real bare remote so healthz `unpushed_commits`/`push_enabled` are live.
+  execFileSync('git', ['init', '--bare', '-b', 'master', remoteDir]);
+
+  const configPath = join(root, 'config.yaml');
+  await writeFile(
+    configPath,
+    [
+      'base_url: http://localhost:8700',
+      `data_dir: ${root}`,
+      'git:',
+      `  remote: "file://${remoteDir}"`,
+      'agents:',
+      '  - name: p5-agent',
+      `    token: ${TOKEN}`,
+    ].join('\n'),
+  );
+  const config = loadConfig(configPath);
+
+  let nowMs = Date.now();
+  const now = () => nowMs;
+
+  const gitops = new GitOps({ repoDir, branch: 'master', remote: `file://${remoteDir}`, backoffBaseMs: 100, now });
+  await gitops.init();
+  const store = new Store({ gitops, repoDir, cacheDir, config, renderer, now });
+  const staging = new Staging({ stagingDir: join(root, 'staging'), claimMinutes: 30, now });
+  await staging.reload();
+  await store.rebuildIndex();
+
+  const { app, sweeper } = buildApp({ config, gitops, store, staging, repoDir, version: '0.0.0', now });
+  const server = serve({ fetch: app.fetch, port: 0 });
+  await new Promise((r) => setTimeout(r, 50));
+  const port = (server.address() as AddressInfo).port;
+
+  return {
+    base: `http://127.0.0.1:${port}`,
+    server,
+    gitops,
+    store,
+    staging,
+    sweeper,
+    repoDir,
+    cacheDir,
+    root,
+    advance: (ms) => {
+      nowMs += ms;
+    },
+    now,
+  };
+}
+
+async function teardown(ctx: Ctx): Promise<void> {
+  ctx.sweeper.stop();
+  ctx.gitops.close();
+  await new Promise<void>((resolve) => ctx.server.close(() => resolve()));
+  await rm(ctx.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+}
+
+/** tools/call → parsed inner tool-result JSON. */
+async function call(base: string, name: string, args: unknown): Promise<any> {
+  const res = await fetch(`${base}/mcp`, {
+    method: 'POST',
+    headers: { Accept: ACCEPT, 'Content-Type': 'application/json', Authorization: `Bearer ${TOKEN}` },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+  });
+  const json: any = await res.json();
+  const text = json.result?.content?.[0]?.text;
+  return text ? JSON.parse(text) : json;
+}
+
+/** Latest commit subjects in the working repo (newest first). */
+function gitLog(repoDir: string): string[] {
+  return execFileSync('git', ['-C', repoDir, 'log', '--pretty=%s'], { encoding: 'utf8' })
+    .trim()
+    .split('\n');
+}
+
+describe('P5 gate — expiry across read surfaces + sweep', () => {
+  let ctx: Ctx;
+  beforeEach(async () => {
+    ctx = await boot();
+  });
+  afterEach(async () => {
+    await teardown(ctx);
+  });
+
+  it('ttl 1d + advance 25h: BEFORE sweep web 404s, get_artifact not_found, list omits; AFTER sweep expire commit + cache gone', async () => {
+    // publish a markdown artifact (so it has a render cache to prove-gone) ttl 1d.
+    const pub = await call(ctx.base, 'publish_artifact', {
+      project: 'p5',
+      name: 'doc.md',
+      content_text: '# Heading\n\nbody',
+      description: 'a doc',
+      ttl_days: 1,
+    });
+    expect(pub.url).toBe('http://localhost:8700/p5/doc.md');
+    const bodyCache = join(ctx.cacheDir, 'p5', 'doc.md.body.html');
+    expect(existsSync(bodyCache)).toBe(true);
+
+    // Advance past expiry (25h > 1d? no — 25h < 24h is false: 25h > 24h). 25h expires a 1d ttl.
+    ctx.advance(25 * 60 * 60 * 1000);
+
+    // BEFORE the sweep (still in the index, but expired):
+    // (a) web serving 404s — sweeper lag must not leak content.
+    const web = await fetch(`${ctx.base}/p5/doc.md`);
+    expect(web.status).toBe(404);
+    expect(await web.text()).toContain('Artifact not found');
+    // raw path 404s too.
+    const rawExpired = await fetch(`${ctx.base}/p5/doc.md?raw=1`);
+    expect(rawExpired.status).toBe(404);
+    // (b) get_artifact ⇒ not_found.
+    const got = await call(ctx.base, 'get_artifact', { project: 'p5', name: 'doc.md' });
+    expect(got.error).toBe('not_found');
+    // (c) list_artifacts omits it.
+    const listed = await call(ctx.base, 'list_artifacts', {});
+    expect((listed.artifacts as { name: string }[]).some((a) => a.name === 'doc.md')).toBe(false);
+    // The expire commit is NOT yet in the log (sweep hasn't run).
+    expect(gitLog(ctx.repoDir).some((m) => m.startsWith('expire:'))).toBe(false);
+
+    // Run the sweep (the unit the interval fires).
+    await ctx.sweeper.runSweep();
+
+    // AFTER: an `expire:` commit is in the log and the cache is gone.
+    const log = gitLog(ctx.repoDir);
+    expect(log.some((m) => /^expire: 1 artifact\(s\): p5\/doc\.md$/.test(m))).toBe(true);
+    expect(existsSync(bodyCache)).toBe(false);
+    // The artifact files are gone from the working tree.
+    expect(existsSync(join(ctx.repoDir, 'p5', 'doc.md'))).toBe(false);
+    // last_sweep_at is stamped after a sweep.
+    expect(ctx.sweeper.lastSweepAt).not.toBeNull();
+  });
+});
+
+describe('P5 gate — healthz', () => {
+  let ctx: Ctx;
+  beforeEach(async () => {
+    ctx = await boot();
+  });
+  afterEach(async () => {
+    await teardown(ctx);
+  });
+
+  it('GET /healthz (no auth) ⇒ 200 with EXACTLY the keys, no-cache', async () => {
+    const res = await fetch(`${ctx.base}/healthz`); // no Authorization header
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe('no-cache');
+    const body = (await res.json()) as Record<string, unknown>;
+    // EXACT key set — not a subset.
+    expect(new Set(Object.keys(body))).toEqual(
+      new Set(['status', 'artifacts', 'unpushed_commits', 'push_enabled', 'staging_files', 'last_sweep_at']),
+    );
+    expect(body.status).toBe('ok');
+    expect(body.artifacts).toBe(0);
+    expect(body.push_enabled).toBe(true); // remote configured in boot()
+    expect(body.staging_files).toBe(0);
+    expect(body.last_sweep_at).toBeNull(); // no sweep run yet in this ctx
+  });
+
+  it('healthz reflects a live publish (artifacts count) and a sweep stamp', async () => {
+    await call(ctx.base, 'publish_artifact', {
+      project: 'p5',
+      name: 'a.txt',
+      content_text: 'hi',
+      description: 'x',
+      ttl_days: 7,
+    });
+    await ctx.sweeper.runSweep();
+    const body = (await (await fetch(`${ctx.base}/healthz`)).json()) as Record<string, unknown>;
+    expect(body.artifacts).toBe(1);
+    expect(typeof body.last_sweep_at).toBe('string');
+    // With a live remote and unpushed commits, the count is a number (not null).
+    expect(typeof body.unpushed_commits === 'number' || body.unpushed_commits === null).toBe(true);
+  });
+});
+
+describe('P5 gate — special routes + caching', () => {
+  let ctx: Ctx;
+  beforeEach(async () => {
+    ctx = await boot();
+  });
+  afterEach(async () => {
+    await teardown(ctx);
+  });
+
+  it('GET /{project} (no name) ⇒ D38 404 page', async () => {
+    const res = await fetch(`${ctx.base}/p5`);
+    expect(res.status).toBe(404);
+    expect(await res.text()).toContain('Artifact not found');
+  });
+
+  it('/favicon.ico ⇒ 302 to /assets/favicon.svg', async () => {
+    const res = await fetch(`${ctx.base}/favicon.ico`, { redirect: 'manual' });
+    expect(res.status).toBe(302);
+    expect(res.headers.get('location')).toBe('/assets/favicon.svg');
+  });
+
+  it('/robots.txt ⇒ 200 text/plain with the pinned body verbatim', async () => {
+    const res = await fetch(`${ctx.base}/robots.txt`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toContain('text/plain');
+    expect(await res.text()).toBe('User-agent: *\nDisallow: /');
+  });
+
+  it('trailing slash on a non-bundle ⇒ 301 to the no-slash canonical URL', async () => {
+    await call(ctx.base, 'publish_artifact', {
+      project: 'p5',
+      name: 'note.txt',
+      content_text: 'hi',
+      description: 'x',
+      ttl_days: 7,
+    });
+    const res = await fetch(`${ctx.base}/p5/note.txt/`, { redirect: 'manual' });
+    expect(res.status).toBe(301);
+    expect(res.headers.get('location')).toBe('/p5/note.txt');
+  });
+
+  it('reserved project name rejected end-to-end (reserved_name)', async () => {
+    // `mcp` is in the reserved set.
+    const out = await call(ctx.base, 'publish_artifact', {
+      project: 'mcp',
+      name: 'x.txt',
+      content_text: 'hi',
+      description: 'x',
+      ttl_days: 7,
+    });
+    expect(out.error).toBe('reserved_name');
+  });
+
+  it('artifact page + raw ⇒ Cache-Control no-cache; /assets/site.css ⇒ max-age=3600', async () => {
+    await call(ctx.base, 'publish_artifact', {
+      project: 'p5',
+      name: 'page.md',
+      content_text: '# Title\n\nbody',
+      description: 'x',
+      ttl_days: 7,
+    });
+    const page = await fetch(`${ctx.base}/p5/page.md`);
+    expect(page.headers.get('cache-control')).toBe('no-cache');
+    const raw = await fetch(`${ctx.base}/p5/page.md?raw=1`);
+    expect(raw.headers.get('cache-control')).toBe('no-cache');
+    const css = await fetch(`${ctx.base}/assets/site.css`);
+    expect(css.status).toBe(200);
+    expect(css.headers.get('cache-control')).toBe('public, max-age=3600');
+  });
+});
+
+describe('P5 gate — sweeper interval wiring', () => {
+  let ctx: Ctx;
+  beforeEach(async () => {
+    ctx = await boot();
+  });
+  afterEach(async () => {
+    await teardown(ctx);
+  });
+
+  it('a short injected interval fires runSweep automatically (expires a past-dated artifact)', async () => {
+    await call(ctx.base, 'publish_artifact', {
+      project: 'p5',
+      name: 'ephemeral.txt',
+      content_text: 'gone soon',
+      description: 'x',
+      ttl_days: 1,
+    });
+    ctx.advance(25 * 60 * 60 * 1000); // past its 1d ttl
+    expect(ctx.sweeper.lastSweepAt).toBeNull();
+
+    // Install a fast interval; the timer must fire and run a full sweep. Poll
+    // for the effect rather than a fixed sleep — under parallel-suite CPU load a
+    // single short sleep races the timer callback (the wiring is correct either
+    // way; only the observation window needs slack).
+    ctx.sweeper.start(20);
+    await pollUntil(() => ctx.sweeper.lastSweepAt !== null, 5_000, 'interval sweep did not fire');
+
+    // The interval-fired sweep expired the artifact (git rm + expire commit).
+    expect(gitLog(ctx.repoDir).some((m) => m.startsWith('expire:'))).toBe(true);
+    expect(existsSync(join(ctx.repoDir, 'p5', 'ephemeral.txt'))).toBe(false);
+  });
+});

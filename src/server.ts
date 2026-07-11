@@ -1,14 +1,16 @@
 // Hono app assembly + bearerAuth middleware. Mounts /mcp and /upload
-// (both bearer-guarded) and the P4 web viewer/dashboard routes (routes/web.ts,
-// §5.10). Special routes (/healthz, /favicon.ico, /robots.txt) are P5.
+// (both bearer-guarded), the P4 web viewer/dashboard routes (routes/web.ts,
+// §5.10), and the P5 special routes + /healthz, which live in web.ts.
 
 import { timingSafeEqual } from 'node:crypto';
 import { Hono } from 'hono';
 import type { MiddlewareHandler } from 'hono';
 import type { HttpBindings } from '@hono/node-server';
 import type { Config } from './config.js';
+import type { GitOps } from './gitops.js';
 import type { Store } from './store.js';
 import type { Staging } from './staging.js';
+import { Sweeper } from './sweeper.js';
 import { registerMcpRoutes } from './routes/mcp.js';
 import { registerUploadRoute } from './routes/upload.js';
 import { registerWebRoutes } from './routes/web.js';
@@ -19,11 +21,19 @@ export type AppEnv = { Bindings: HttpBindings; Variables: { identity: string } }
 
 export interface ServerDeps {
   config: Config;
+  gitops: GitOps;
   store: Store;
   staging: Staging;
   repoDir: string;
   version: string;
   now: () => number;
+}
+
+/** What buildApp returns: the Hono app plus the sweeper main.ts must drive. */
+export interface BuiltApp {
+  app: Hono<AppEnv>;
+  /** The sweeper — main.ts runs one boot sweep (step 4) then start()s. */
+  sweeper: Sweeper;
 }
 
 /**
@@ -54,23 +64,24 @@ export function makeBearerAuth(config: Config): MiddlewareHandler<AppEnv> {
   };
 }
 
-export function buildApp(deps: ServerDeps): Hono<AppEnv> {
-  const { config, store, staging, repoDir, version, now } = deps;
+export function buildApp(deps: ServerDeps): BuiltApp {
+  const { config, gitops, store, staging, repoDir, version, now } = deps;
   const app = new Hono<AppEnv>();
   const bearerAuth = makeBearerAuth(config);
+  const sweeper = new Sweeper({ store, staging, now });
 
   const mcpDeps: McpDeps = { config, store, staging, repoDir, now };
   registerMcpRoutes(app, bearerAuth, (identity) => buildMcpServer(identity, mcpDeps, version));
   registerUploadRoute(app, bearerAuth, { config, staging, now });
 
-  // Web viewer + dashboard. Special routes
-  // (/healthz, /favicon.ico, /robots.txt) are added in P5.
-  registerWebRoutes(app, { store, repoDir, now });
+  // Web viewer + dashboard, /healthz, and the special routes
+  // (/favicon.ico, /robots.txt, bare /{project}) — all live in routes/web.ts.
+  registerWebRoutes(app, { store, gitops, staging, sweeper, repoDir, now });
 
   // Fallback 404 = the page (unknown route, no name segment, etc.).
   app.notFound((c) => {
     c.header('Cache-Control', 'no-cache');
     return c.html(notFoundPage(), 404);
   });
-  return app;
+  return { app, sweeper };
 }

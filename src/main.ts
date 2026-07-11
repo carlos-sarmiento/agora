@@ -61,16 +61,25 @@ async function main(): Promise<void> {
     now,
   });
 
+  const { app, sweeper } = buildApp({
+    config,
+    gitops,
+    store,
+    staging,
+    repoDir,
+    version: readVersion(),
+    now,
+  });
+
   // startup order.
   await staging.reload(); // (1)
   await gitops.recover(); // (2)
   await store.rebuildIndex(); // (3)
-  await store.sweep(); // (4) one sweep at boot
-  await staging.purge();
-
-  const app = buildApp({ config, store, staging, repoDir, version: readVersion(), now });
+  await sweeper.runSweep(); // (4) one sweep at boot (expire batch + staging purge, D30)
 
   serve({ fetch: app.fetch, port: config.port }, (info) => {
+    // Install the recurring sweep timer once the server is up.
+    sweeper.start(); // setInterval(sweep, 600_000).unref()
     process.stdout.write(`artifacts listening on :${info.port}\n`);
   });
 }

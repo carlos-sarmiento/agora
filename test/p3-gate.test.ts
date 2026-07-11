@@ -86,7 +86,7 @@ async function boot(): Promise<Ctx> {
   await staging.reload();
   await store.rebuildIndex();
 
-  const app = buildApp({ config, store, staging, repoDir, version: '0.0.0', now });
+  const { app } = buildApp({ config, gitops, store, staging, repoDir, version: '0.0.0', now });
   const server = serve({ fetch: app.fetch, port: 0 });
   await new Promise((r) => setTimeout(r, 50));
   const port = (server.address() as AddressInfo).port;
