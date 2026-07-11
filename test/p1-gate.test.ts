@@ -428,6 +428,21 @@ describe('supporting behaviors', () => {
     expect(await h.gitops.unpushedCount()).toBe(0);
   });
 
+  it('addAll with a nonexistent path among existing ones succeeds and stages only the real ones', async () => {
+    h = await makeHarness({ remote: 'none' });
+    put(h.repoDir, 'p/real.txt', 'content');
+
+    // `git add -A -- <missing>` exits 128; addAll must filter to existing paths
+    await h.gitops.addAll(['p/real.txt', 'p/ghost.txt']);
+
+    const staged = repoGit(h.repoDir, 'diff', '--cached', '--name-only');
+    expect(staged).toBe('p/real.txt');
+
+    // all paths missing => no-op, no throw
+    await h.gitops.addAll(['nope/none.txt']);
+    expect(repoGit(h.repoDir, 'diff', '--cached', '--name-only')).toBe('p/real.txt');
+  });
+
   it('commit failure rolls back the working tree and leaves the index untouched', async () => {
     h = await makeHarness({ remote: 'none' });
     await h.store.publish(

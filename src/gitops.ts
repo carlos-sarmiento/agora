@@ -97,10 +97,16 @@ export class GitOps {
     }
   }
 
-  /** `git add -A --` the given repo-relative paths (stages deletions too). */
+  /**
+   * `git add -A --` the given repo-relative paths. A pathspec matching
+   * neither disk nor index makes git fatal with exit 128, so paths missing
+   * on disk are filtered out. Deletions are staged via removeTracked, not
+   * here — callers only pass paths they just wrote.
+   */
   async addAll(paths: string[]): Promise<void> {
-    if (paths.length === 0) return;
-    await this.git.raw(['add', '-A', '--', ...paths]);
+    const existing = paths.filter((p) => existsSync(join(this.repoDir, p)));
+    if (existing.length === 0) return;
+    await this.git.raw(['add', '-A', '--', ...existing]);
   }
 
   /** `git rm -r -q --` the given repo-relative paths. */

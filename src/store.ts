@@ -265,6 +265,10 @@ export class Store {
    * Rebuild the index from `.index/**\/*.json` (step 3). A sidecar whose
    * artifact path is missing on disk is `git rm`'d in a second `recover:`
    * commit and skipped; invalid JSON or `schema` ≠ 1 ⇒ logged and skipped.
+   *
+   * MUST complete before the server accepts requests — clears and repopulates
+   * the index non-atomically across awaits; reads during rebuild would see
+   * partial state.
    */
   rebuildIndex(): Promise<void> {
     return this.gitops.withMutex(async () => {
