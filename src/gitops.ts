@@ -1,0 +1,286 @@
+// Git operations: the one in-process mutex every repo mutation runs
+// through, boot/init, async push retry loop, unpushed counter,
+// commit-failure rollback, and startup recovery (step 2).
+
+import { existsSync, mkdirSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { simpleGit, type SimpleGit } from 'simple-git';
+
+export interface GitOpsOptions {
+  /** Working-tree repo directory ({data_dir}/artifacts in prod). */
+  repoDir: string;
+  /** Branch used everywhere: init -b, push, rev-list. */
+  branch: string;
+  /** Remote URL; undefined/empty ⇒ push disabled. */
+  remote?: string;
+  /** SSH key for the remote; sets GIT_SSH_COMMAND when present. */
+  sshKeyPath?: string;
+  /** Push retry backoff base; tests inject 100. */
+  backoffBaseMs?: number;
+  /** Injectable clock — ALL time reads go through this. */
+  now?: () => number;
+}
+
+const PUSH_BACKOFF_CAP_MS = 900_000; // 15 min
+const UNPUSHED_CACHE_MS = 60_000; // §5.5
+
+export class GitOps {
+  readonly repoDir: string;
+  readonly branch: string;
+  readonly remote: string | undefined;
+  private readonly git: SimpleGit;
+  private readonly backoffBaseMs: number;
+  private readonly now: () => number;
+
+  // mutex: tail of the promise chain.
+  private tail: Promise<unknown> = Promise.resolve();
+
+  // push loop state.
+  private pushPending = false;
+  private pushRunning = false;
+  private closed = false;
+  private sleepTimer: NodeJS.Timeout | null = null;
+  private wakeSleep: (() => void) | null = null;
+
+  private unpushedCache: { at: number; value: number | null } | null = null;
+
+  constructor(opts: GitOpsOptions) {
+    this.repoDir = opts.repoDir;
+    this.branch = opts.branch;
+    this.remote = opts.remote || undefined;
+    this.backoffBaseMs = opts.backoffBaseMs ?? 30_000;
+    this.now = opts.now ?? (() => Date.now());
+    mkdirSync(this.repoDir, { recursive: true });
+    this.git = simpleGit({ baseDir: this.repoDir });
+    if (opts.sshKeyPath) {
+      this.git.env({
+        ...process.env,
+        GIT_SSH_COMMAND: `ssh -i ${opts.sshKeyPath} -o StrictHostKeyChecking=accept-new`,
+      });
+    }
+  }
+
+  /**
+   * serialize every repo mutation (publish/delete/expire/recover) through
+   * one promise chain — `tail = tail.then(fn, fn)`.
+   */
+  withMutex<T>(fn: () => Promise<T>): Promise<T> {
+    const run = () => fn();
+    const result = this.tail.then(run, run);
+    // The chain itself must never carry a rejection forward.
+    this.tail = result.catch(() => undefined);
+    return result;
+  }
+
+  /**
+   * Boot: init the repo when missing (init -b + empty `init:` commit),
+   * set the committer identity, wire the remote.
+   */
+  async init(): Promise<void> {
+    const fresh = !existsSync(join(this.repoDir, '.git'));
+    if (fresh) {
+      await this.git.raw(['init', '-b', this.branch]);
+    }
+    await this.git.addConfig('user.name', 'artifacts');
+    await this.git.addConfig('user.email', 'artifacts@localhost');
+    if (fresh) {
+      await this.git.commit('init: artifacts repository', undefined, { '--allow-empty': null });
+    }
+    if (this.remote) {
+      const remotes = await this.git.getRemotes();
+      if (remotes.some((r) => r.name === 'origin')) {
+        await this.git.remote(['set-url', 'origin', this.remote]);
+      } else {
+        await this.git.addRemote('origin', this.remote);
+      }
+    }
+  }
+
+  /** `git add -A --` the given repo-relative paths (stages deletions too). */
+  async addAll(paths: string[]): Promise<void> {
+    if (paths.length === 0) return;
+    await this.git.raw(['add', '-A', '--', ...paths]);
+  }
+
+  /** `git rm -r -q --` the given repo-relative paths. */
+  async removeTracked(paths: string[]): Promise<void> {
+    if (paths.length === 0) return;
+    await this.git.raw(['rm', '-r', '-q', '--', ...paths]);
+  }
+
+  /** Commit whatever is staged with the exact message. */
+  async commit(message: string): Promise<void> {
+    // simple-git resolves (with an empty hash) instead of rejecting when the
+    // commit is blocked, e.g. by a hook — surface that as a failure.
+    const result = await this.git.commit(message);
+    if (!result.commit) {
+      throw new Error(`git commit produced no commit: ${message}`);
+    }
+  }
+
+  /**
+   * Commit-failure rollback, scoped to the given paths only:
+   * unstage, restore tracked files from HEAD, delete untracked files.
+   */
+  async rollbackPaths(paths: string[]): Promise<void> {
+    if (paths.length === 0) return;
+    await this.git.raw(['reset', '-q', 'HEAD', '--', ...paths]);
+    const status = await this.git.status(['--', ...paths]);
+    const untracked: string[] = [];
+    const tracked: string[] = [];
+    for (const f of status.files) {
+      (f.index === '?' ? untracked : tracked).push(f.path);
+    }
+    for (const p of untracked) {
+      await rm(join(this.repoDir, p), { recursive: true, force: true });
+    }
+    if (tracked.length > 0) {
+      await this.git.raw(['checkout', '-q', '--', ...tracked]);
+    }
+  }
+
+  /**
+   * Startup recovery, step 2. The crash-recovery invariant:
+   * the sidecar is written LAST during publish, so a dirty/untracked sidecar
+   * marks a publish that reached its final write — commit it forward; dirty
+   * artifact files under a clean-in-HEAD (or absent) sidecar mark an
+   * interrupted first-publish or overwrite — roll them back.
+   */
+  async recover(): Promise<void> {
+    return this.withMutex(async () => {
+      const status = await this.git.status();
+      const dirty = status.files;
+
+      const isSidecar = (p: string) => p.startsWith('.index/') && p.endsWith('.json');
+      // `.index/{project}/{name}.json` → `{project}/{name}` (= the artifact path)
+      const artifactOfSidecar = (p: string) => p.slice('.index/'.length, -'.json'.length);
+      // any repo path → its owning artifact path `{project}/{name}`
+      const artifactOfFile = (p: string) => {
+        const segs = p.split('/');
+        return segs.length >= 2 ? `${segs[0]}/${segs[1]}` : p;
+      };
+
+      const dirtySidecarArtifacts = new Set(
+        dirty.filter((f) => isSidecar(f.path)).map((f) => artifactOfSidecar(f.path)),
+      );
+
+      const toStage: string[] = [];
+      const toRollback: string[] = [];
+      for (const f of dirty) {
+        if (isSidecar(f.path)) {
+          toStage.push(f.path);
+        } else if (dirtySidecarArtifacts.has(artifactOfFile(f.path))) {
+          toStage.push(f.path);
+        } else {
+          toRollback.push(f.path);
+        }
+      }
+      if (toStage.length > 0) await this.git.raw(['add', '-A', '--', ...toStage]);
+      if (toRollback.length > 0) await this.rollbackPaths(toRollback);
+
+      // Clean sidecars in HEAD whose artifact files are missing on disk
+      // (checked AFTER rollback, which restores tracked deletions) ⇒ git rm.
+      let headSidecars: string[] = [];
+      try {
+        const out = await this.git.raw(['ls-tree', '-r', '--name-only', 'HEAD', '--', '.index']);
+        headSidecars = out.split('\n').filter((l) => l.length > 0);
+      } catch {
+        // unborn HEAD — nothing committed yet
+      }
+      const dirtyPaths = new Set(dirty.map((f) => f.path));
+      const orphanSidecars = headSidecars.filter(
+        (sc) =>
+          !dirtyPaths.has(sc) && !existsSync(join(this.repoDir, artifactOfSidecar(sc))),
+      );
+      if (orphanSidecars.length > 0) {
+        await this.git.raw(['rm', '-q', '--', ...orphanSidecars]);
+      }
+
+      const staged = (await this.git.raw(['diff', '--cached', '--name-only'])).trim();
+      if (staged.length > 0) {
+        await this.git.commit('recover: startup reconciliation');
+        this.schedulePush();
+      }
+    });
+  }
+
+  /**
+   * mark dirty and ensure exactly one background push loop is running.
+   * No-op when push is disabled. Never blocks or rejects.
+   */
+  schedulePush(): void {
+    if (!this.remote || this.closed) return;
+    this.pushPending = true;
+    if (this.pushRunning) return;
+    this.pushRunning = true;
+    void this.runPushLoop().finally(() => {
+      this.pushRunning = false;
+      // a schedulePush that landed between loop exit and here must not be lost
+      if (this.pushPending && !this.closed) this.schedulePush();
+    });
+  }
+
+  private async runPushLoop(): Promise<void> {
+    let attempt = 0;
+    while (this.pushPending && !this.closed) {
+      this.pushPending = false;
+      try {
+        await this.git.push('origin', this.branch);
+        attempt = 0;
+        this.unpushedCache = null;
+      } catch (e) {
+        this.pushPending = true;
+        const waitMs = Math.min(this.backoffBaseMs * 2 ** attempt, PUSH_BACKOFF_CAP_MS);
+        attempt += 1;
+        if (attempt === 1) {
+          const msg = e instanceof Error ? e.message.split('\n')[0] : String(e);
+          console.error(`git push failed, retrying with backoff: ${msg}`);
+        }
+        await this.sleep(waitMs);
+      }
+    }
+  }
+
+  private sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      this.wakeSleep = resolve;
+      this.sleepTimer = setTimeout(() => {
+        this.wakeSleep = null;
+        this.sleepTimer = null;
+        resolve();
+      }, ms);
+      this.sleepTimer.unref();
+    });
+  }
+
+  /**
+   * `git rev-list origin/{branch}..HEAD --count`; null when push is disabled
+   * or the remote ref is unknown. Cached 60 s.
+   */
+  async unpushedCount(): Promise<number | null> {
+    if (!this.remote) return null;
+    const t = this.now();
+    if (this.unpushedCache && t - this.unpushedCache.at < UNPUSHED_CACHE_MS) {
+      return this.unpushedCache.value;
+    }
+    let value: number | null;
+    try {
+      const out = await this.git.raw(['rev-list', `origin/${this.branch}..HEAD`, '--count']);
+      value = Number.parseInt(out.trim(), 10);
+    } catch {
+      value = null;
+    }
+    this.unpushedCache = { at: t, value };
+    return value;
+  }
+
+  /** Stop the push loop (tests + shutdown). */
+  close(): void {
+    this.closed = true;
+    if (this.sleepTimer) clearTimeout(this.sleepTimer);
+    this.sleepTimer = null;
+    this.wakeSleep?.();
+    this.wakeSleep = null;
+  }
+}
