@@ -8,6 +8,7 @@ import { createReadStream, existsSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
+import { ZipFile } from 'yazl';
 import { serveStatic } from '@hono/node-server/serve-static';
 import type { Context, Hono } from 'hono';
 import type { AppEnv } from '../server.js';
@@ -23,6 +24,7 @@ import { notFoundPage } from '../templates/notfound.js';
 import { markdownPage } from '../templates/markdown.js';
 import { codePage } from '../templates/code.js';
 import { mediaPage } from '../templates/media.js';
+import { galleryPage } from '../templates/gallery.js';
 
 /** Code-viewer extensions and the 512 KB threshold. */
 const CODE_VIEW_EXTS: ReadonlySet<string> = new Set(['txt', 'json', 'csv', 'js', 'css']);
@@ -83,7 +85,7 @@ export function registerWebRoutes(app: Hono<AppEnv>, deps: WebDeps): void {
   // no-cache (badges + expiry change).
   app.get('/', (c) => {
     c.header('Cache-Control', 'no-cache');
-    return c.html(dashboardPage(store.list(), now()));
+    return c.html(dashboardPage(store.list(), store.listGalleries(), now()));
   });
 
   // healthz: no auth, exactly these keys. `unpushed_commits` is null when
@@ -109,6 +111,55 @@ export function registerWebRoutes(app: Hono<AppEnv>, deps: WebDeps): void {
   app.get('/robots.txt', (c) => {
     c.header('Content-Type', 'text/plain; charset=utf-8');
     return c.body('User-agent: *\nDisallow: /');
+  });
+
+  app.get('/:project/gallery/:gallery/download.zip', (c) => {
+    const project = normalizeName(c.req.param('project'));
+    const galleryName = normalizeName(c.req.param('gallery'));
+    const gallery = store.getGallery(project, galleryName);
+    if (!gallery) return notFound(c);
+
+    for (const image of gallery.images) {
+      const meta = store.get(project, image.name);
+      const abs = store.artifactAbs(project, image.name);
+      if (!meta || !fileExists(abs)) return missingBacking(c, project, image.name);
+    }
+
+    const zip = new ZipFile();
+    const folders = new Map<string | null, string>();
+    const usedFolders = new Set<string>();
+    for (const image of gallery.images) {
+      let folder = folders.get(image.group);
+      if (folder === undefined) {
+        folder = uniqueZipFolder(image.group ?? 'ungrouped', usedFolders);
+        folders.set(image.group, folder);
+      }
+      zip.addFile(store.artifactAbs(project, image.name), `${folder}/${image.name}`);
+    }
+    zip.addBuffer(
+      Buffer.from(JSON.stringify(gallery, null, 2) + '\n'),
+      'gallery.json',
+    );
+    zip.end();
+
+    c.header('Content-Type', 'application/zip');
+    c.header('Content-Disposition', `attachment; filename="${cdFilename(`${galleryName}.zip`)}"`);
+    c.header('Cache-Control', 'no-cache');
+    return c.body(Readable.toWeb(zip.outputStream as unknown as Readable) as ReadableStream);
+  });
+
+  app.get('/:project/gallery/:gallery', (c) => {
+    const project = normalizeName(c.req.param('project'));
+    const galleryName = normalizeName(c.req.param('gallery'));
+    const gallery = store.getGallery(project, galleryName);
+    if (!gallery) return notFound(c);
+    for (const image of gallery.images) {
+      if (!store.get(project, image.name) || !fileExists(store.artifactAbs(project, image.name))) {
+        return missingBacking(c, project, image.name);
+      }
+    }
+    c.header('Cache-Control', 'no-cache');
+    return c.html(galleryPage(gallery, store, now()));
   });
 
   // A bare `/{project}` (no name segment) ⇒ D38 404 page — no project listings
@@ -194,6 +245,22 @@ export function registerWebRoutes(app: Hono<AppEnv>, deps: WebDeps): void {
   });
 }
 
+function uniqueZipFolder(group: string, used: Set<string>): string {
+  const base = group
+    .normalize('NFKD')
+    .replace(/[^A-Za-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80) || 'group';
+  let candidate = base;
+  let suffix = 2;
+  while (used.has(candidate.toLowerCase())) {
+    candidate = `${base}-${suffix}`;
+    suffix += 1;
+  }
+  used.add(candidate.toLowerCase());
+  return candidate;
+}
+
 /** Last path segment of a bundle subpath (for the Content-Disposition name). */
 function basename(rel: string): string {
   const i = rel.lastIndexOf('/');
@@ -209,7 +276,7 @@ function basename(rel: string): string {
  */
 function cdFilename(name: string): string {
   // eslint-disable-next-line no-control-regex -- stripping control chars is the point
-  return name.replace(/[ -]/g, '').replace(/[\\"]/g, '\\$&');
+  return name.replace(/[\x00-\x1f\x7f]/g, '').replace(/[\\"]/g, '\\$&');
 }
 
 function fileExists(abs: string): boolean {

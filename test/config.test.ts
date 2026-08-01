@@ -27,7 +27,6 @@ data_dir: /data
 default_ttl_days: 7
 max_ttl_days: 30
 staging_claim_minutes: 30
-max_inline_mb: 50
 max_upload_mb: 1024
 allowed_extensions: [md, txt, html, css, js, json, csv, png, jpg, jpeg, gif,
                      webp, svg, mp4, webm, mp3, wav, pdf, zip, ico, woff, woff2]
@@ -49,7 +48,6 @@ describe('loadConfig happy path', () => {
     expect(cfg.default_ttl_days).toBe(7);
     expect(cfg.max_ttl_days).toBe(30);
     expect(cfg.staging_claim_minutes).toBe(30);
-    expect(cfg.max_inline_mb).toBe(50);
     expect(cfg.max_upload_mb).toBe(1024);
     expect(cfg.allowed_extensions).toContain('woff2');
     expect(cfg.git.remote).toBe('');
@@ -74,7 +72,6 @@ agents:
     expect(cfg.default_ttl_days).toBe(7);
     expect(cfg.max_ttl_days).toBe(30);
     expect(cfg.staging_claim_minutes).toBe(30);
-    expect(cfg.max_inline_mb).toBe(50);
     expect(cfg.max_upload_mb).toBe(1024);
     // allowed_extensions default is the list
     expect(cfg.allowed_extensions).toContain('md');

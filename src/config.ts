@@ -43,7 +43,6 @@ const ConfigSchema = z
     default_ttl_days: z.number().int().min(1).max(30).default(7),
     max_ttl_days: z.number().int().min(1).max(30).default(30),
     staging_claim_minutes: z.number().int().positive().default(30),
-    max_inline_mb: z.number().int().positive().default(50),
     max_upload_mb: z.number().int().positive().default(1024),
     // Non-empty; config REPLACES (not merges) the default whitelist.
     allowed_extensions: z

@@ -15,7 +15,7 @@
 //   traversal URL /{p}/{n}/../../etc/passwd ⇒ 404
 //
 // Plus: staged-bundle validation failure leaves the handle claimable;
-// file⇄bundle overwrite transitions; inline base64 bundle publish.
+// file⇄bundle overwrite transitions; staged bundle publish.
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
@@ -116,7 +116,7 @@ async function call(base: string, name: string, args: unknown): Promise<any> {
   return text ? JSON.parse(text) : json;
 }
 
-/** Publish a bundle from a fixture's base64. */
+/** Upload and publish a bundle from a fixture. */
 async function publishBundle(
   base: string,
   project: string,
@@ -128,7 +128,7 @@ async function publishBundle(
   return call(base, 'publish_artifact', {
     project,
     name,
-    content_base64: buf.toString('base64'),
+    upload_handle: await upload(base, buf),
     kind: 'bundle',
     description: `bundle ${name}`,
     ...extra,
@@ -273,11 +273,12 @@ describe('P3 gate — bundle publish + zip safety', () => {
     expect(root.status).toBe(200);
   });
 
-  it('non-zip content with kind:bundle ⇒ not_a_zip', async () => {
+  it('uploaded non-zip content with kind:bundle ⇒ not_a_zip', async () => {
+    const handle = await upload(ctx.base, Buffer.from('this is plainly not a zip'));
     const r = await call(ctx.base, 'publish_artifact', {
       project: 'proj',
       name: 'notzip',
-      content_base64: Buffer.from('this is plainly not a zip').toString('base64'),
+      upload_handle: handle,
       kind: 'bundle',
       description: 'nope',
     });
@@ -285,10 +286,11 @@ describe('P3 gate — bundle publish + zip safety', () => {
   });
 
   it('kind auto, extensionless name ⇒ forbidden_extension (unchanged from P2)', async () => {
+    const handle = await upload(ctx.base, Buffer.from('x'));
     const r = await call(ctx.base, 'publish_artifact', {
       project: 'proj',
       name: 'noext',
-      content_text: 'x',
+      upload_handle: handle,
       description: 'd',
     });
     expect(r.error).toBe('forbidden_extension');
@@ -428,7 +430,7 @@ describe('P3 gate — staged bundles + overwrite transitions', () => {
     const f = await call(ctx.base, 'publish_artifact', {
       project: 'proj',
       name: 'flip.txt',
-      content_text: 'i am a file',
+      upload_handle: await upload(ctx.base, Buffer.from('i am a file')),
       description: 'file first',
     });
     expect(f.kind).toBe('file');
@@ -456,7 +458,7 @@ describe('P3 gate — staged bundles + overwrite transitions', () => {
     const f = await call(ctx.base, 'publish_artifact', {
       project: 'proj',
       name: 'flip2.txt',
-      content_text: 'now a file',
+      upload_handle: await upload(ctx.base, Buffer.from('now a file')),
       description: 'file now',
       overwrite: true,
     });

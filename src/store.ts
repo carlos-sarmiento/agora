@@ -4,13 +4,26 @@
 // — do not reorder the writes.
 
 import { existsSync } from 'node:fs';
-import { mkdir, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { link, mkdir, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { GitOps } from './gitops.js';
-import { extOf, mimeFor } from './names.js';
+import { extOf, isAllowed, mimeFor } from './names.js';
 import type { Config } from './config.js';
-import { extractBundle, isZipMagic, ZipError, type ZipSource } from './zip.js';
-import type { ArtifactKind, ArtifactMeta, GitOrigin } from './types.js';
+import { extractBundle, isZipMagic, ZipError } from './zip.js';
+import type {
+  ArtifactKind,
+  ArtifactMeta,
+  GalleryImage,
+  GalleryMeta,
+  GitOrigin,
+  JsonObject,
+} from './types.js';
+import {
+  GALLERY_IMAGE_EXTS,
+  GalleryValidationError,
+  parseGalleryMeta,
+  prepareGalleryImage,
+} from './gallery.js';
 import {
   MAX_RENDER_BYTES,
   writeCodeCache,
@@ -55,22 +68,119 @@ export class StagedBytesGoneError extends Error {
   }
 }
 
+export type GalleryErrorCode =
+  | 'conflict'
+  | 'not_found'
+  | 'bad_request'
+  | 'bad_handle'
+  | 'invalid_image'
+  | 'internal';
+
+export class GalleryError extends Error {
+  readonly code: GalleryErrorCode;
+
+  constructor(code: GalleryErrorCode, message: string) {
+    super(message);
+    this.name = 'GalleryError';
+    this.code = code;
+  }
+}
+
+export interface GalleryStagedImage {
+  index: number;
+  name: string;
+  uploadHandle: string;
+  binPath: string;
+  claimedPath: string;
+  caption: string | null;
+  alt: string | null;
+  group: string | null;
+  metadata: JsonObject;
+}
+
+export interface GalleryImageFailure {
+  index: number;
+  name: string;
+  error: 'conflict' | 'bad_handle' | 'invalid_image';
+  message: string;
+}
+
+export interface CreateGalleryInput {
+  project: string;
+  name: string;
+  title: string;
+  description: string;
+  metadata: JsonObject;
+  ttlDays: number;
+  images: GalleryStagedImage[];
+}
+
+export interface CreateGalleryResult {
+  gallery: GalleryMeta;
+  failures: GalleryImageFailure[];
+  consumedHandles: string[];
+}
+
+export type GalleryUpdateOperation =
+  | { op: 'add'; image: GalleryStagedImage }
+  | { op: 'remove'; name: string }
+  | { op: 'rename'; name: string; newName: string }
+  | {
+      op: 'update_image';
+      name: string;
+      caption?: string | null;
+      alt?: string | null;
+      group?: string | null;
+      metadata?: JsonObject;
+    }
+  | {
+      op: 'update_gallery';
+      title?: string;
+      description?: string;
+      metadata?: JsonObject;
+    }
+  | { op: 'set_expiry'; ttlDays: number };
+
+export interface UpdateGalleryInput {
+  project: string;
+  name: string;
+  operations: GalleryUpdateOperation[];
+}
+
+export interface UpdateGalleryResult {
+  gallery: GalleryMeta;
+  consumedHandles: string[];
+}
+
+interface PreparedStagedGalleryImage {
+  input: GalleryStagedImage;
+  prepared: Awaited<ReturnType<typeof prepareGalleryImage>>;
+  sanitizedPath: string;
+}
+
 /** expired-but-unswept is nonexistent on every read surface. */
 export function isLive(meta: ArtifactMeta, now: number): boolean {
   return Date.parse(meta.expires_at) > now;
 }
 
+function sortGalleryImages(images: GalleryImage[]): GalleryImage[] {
+  return [...images].sort((a, b) => {
+    if (a.group === null && b.group !== null) return 1;
+    if (a.group !== null && b.group === null) return -1;
+    const groupCmp = (a.group ?? '').localeCompare(b.group ?? '', undefined, { sensitivity: 'base' });
+    if (groupCmp !== 0) return groupCmp;
+    return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+  });
+}
+
 /**
  * Content source for a publish. Exactly one variant:
- *  - `content` — an in-memory Buffer (inline text/base64, D27).
+ *  - `content` — an in-memory Buffer (used by lower-level store tests only).
  *  - `staged`  — a file already on the shared volume, moved into the tree by an
  *    atomic `fs.rename` inside the mutex. The rename IS the
  *    claim: a second concurrent claim of the same file fails at rename (ENOENT).
  *    On a post-rename publish failure the file is renamed BACK to `staged.path`
  *    so the upload handle stays claimable.
- *  - `bundle` — an INLINE zip Buffer to unpack as a static site.
- *    Validation runs FIRST inside the mutex, then extraction writes into
- *    `{project}/{name}/`. The Buffer is not persisted anywhere to move.
  *  - `bundleStaged` — a zip that arrived via an upload handle. The claim
  *    is an atomic `fs.rename` of `binPath` → `claimedPath` INSIDE the mutex,
  *    BEFORE any validation or tree write — the rename IS the claim, exactly like
@@ -85,7 +195,6 @@ export function isLive(meta: ArtifactMeta, now: number): boolean {
 export type ContentSource =
   | { content: Buffer }
   | { staged: { path: string; sizeBytes: number } }
-  | { bundle: ZipSource }
   | { bundleStaged: { binPath: string; claimedPath: string } };
 
 export type PublishInput = {
@@ -125,6 +234,8 @@ export class Store {
   private readonly now: () => number;
   /** Keyed `"{project}/{name}"`. */
   private readonly index = new Map<string, ArtifactMeta>();
+  /** Keyed `"{project}/{name}"`; gallery images remain in `index`. */
+  private readonly galleryIndex = new Map<string, GalleryMeta>();
 
   constructor(opts: StoreOptions) {
     this.gitops = opts.gitops;
@@ -157,6 +268,10 @@ export class Store {
     return `.index/${project}/${name}.json`;
   }
 
+  private gallerySidecarPath(project: string, name: string): string {
+    return `.galleries/${project}/${name}.json`;
+  }
+
   /** Live-filtered lookup. */
   get(project: string, name: string): ArtifactMeta | undefined {
     const meta = this.index.get(this.key(project, name));
@@ -169,6 +284,19 @@ export class Store {
     const t = this.now();
     return [...this.index.values()]
       .filter((m) => isLive(m, t))
+      .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+  }
+
+  getGallery(project: string, name: string): GalleryMeta | undefined {
+    const meta = this.galleryIndex.get(this.key(project, name));
+    if (!meta || Date.parse(meta.expires_at) <= this.now()) return undefined;
+    return meta;
+  }
+
+  listGalleries(): GalleryMeta[] {
+    const t = this.now();
+    return [...this.galleryIndex.values()]
+      .filter((gallery) => Date.parse(gallery.expires_at) > t)
       .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
   }
 
@@ -261,6 +389,50 @@ export class Store {
     return rel;
   }
 
+  private async writeGallerySidecar(meta: GalleryMeta): Promise<string> {
+    const rel = this.gallerySidecarPath(meta.project, meta.name);
+    const abs = join(this.repoDir, rel);
+    const temp = `${abs}.tmp`;
+    await mkdir(dirname(abs), { recursive: true });
+    try {
+      await writeFile(temp, JSON.stringify(meta, null, 2) + '\n');
+      // The gallery sidecar is the crash-recovery transaction marker. Publish
+      // it with an atomic same-filesystem rename so the final path is always
+      // either the previous valid marker or the complete replacement.
+      await rename(temp, abs);
+    } catch (error) {
+      await rm(temp, { force: true }).catch(() => undefined);
+      throw error;
+    }
+    return rel;
+  }
+
+  private galleryArtifactMeta(
+    gallery: Pick<GalleryMeta, 'project' | 'name' | 'expires_at'>,
+    image: GalleryImage,
+    sizeBytes: number,
+    contentType: string,
+    identity: string,
+    nowIso: string,
+    createdAt: string = nowIso,
+  ): ArtifactMeta {
+    return {
+      schema: 1,
+      project: gallery.project,
+      name: image.name,
+      kind: 'file',
+      description: image.caption ?? `Image in gallery ${gallery.name}`,
+      agent: identity,
+      content_type: contentType,
+      size_bytes: sizeBytes,
+      created_at: createdAt,
+      updated_at: nowIso,
+      expires_at: gallery.expires_at,
+      git_origin: null,
+      gallery: { project: gallery.project, name: gallery.name },
+    };
+  }
+
   /** `.md` ⇒ markdown, every other whitelisted ext ⇒ file. */
   private kindFor(name: string, kind: ArtifactKind | undefined): ArtifactKind {
     if (kind === 'bundle') return 'bundle';
@@ -284,6 +456,12 @@ export class Store {
       if (live && !input.overwrite) {
         throw new ArtifactError('conflict', `${key} already exists`, existing);
       }
+      if (live && existing?.gallery) {
+        throw new ArtifactError(
+          'bad_request',
+          `${key} is owned by gallery ${existing.gallery.project}/${existing.gallery.name}; use manage_gallery`,
+        );
+      }
       const isOverwrite = live; // overwriting a live entry; expired = fresh create
       if (!isOverwrite && (input.description === undefined || input.description === '')) {
         throw new ArtifactError('bad_request', 'description is required on create');
@@ -291,13 +469,10 @@ export class Store {
 
       const staged = 'staged' in input ? input.staged : undefined;
       const contentBuf = 'content' in input ? input.content : undefined;
-      const bundle = 'bundle' in input ? input.bundle : undefined;
       const bundleStaged = 'bundleStaged' in input ? input.bundleStaged : undefined;
-      // A bundle ContentSource (inline OR staged) always means the bundle kind —
-      // the source and the stored kind are one invariant, independent of
-      // input.kind.
-      const isBundle = bundle !== undefined || bundleStaged !== undefined;
-      const kind = isBundle ? 'bundle' : this.kindFor(input.name, input.kind);
+      // A staged-bundle ContentSource always means the bundle kind — the source
+      // and the stored kind are one invariant, independent of input.kind.
+      const kind = bundleStaged !== undefined ? 'bundle' : this.kindFor(input.name, input.kind);
 
       const nowIso = new Date(t).toISOString();
 
@@ -363,14 +538,6 @@ export class Store {
             abs,
             this.config,
           );
-          sizeBytes = extracted;
-          contentType = 'text/html; charset=utf-8';
-        } else if (bundle) {
-          // Inline bundle (base64 Buffer). D20/D25: validation runs FIRST inside
-          // extractBundle — a validation failure (or a mid-extraction fault)
-          // throws before the sidecar exists; the catch below rolls back any
-          // partial tree. There is no staged file to move.
-          const { sizeBytes: extracted } = await extractBundle(bundle, abs, this.config);
           sizeBytes = extracted;
           contentType = 'text/html; charset=utf-8';
         } else {
@@ -467,6 +634,471 @@ export class Store {
     });
   }
 
+  private async prepareGalleryStagedImage(
+    input: GalleryStagedImage,
+  ): Promise<PreparedStagedGalleryImage> {
+    const sanitizedPath = `${input.claimedPath}.sanitized`;
+    await rm(sanitizedPath, { force: true });
+    try {
+      await rename(input.binPath, input.claimedPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        throw new GalleryError('bad_handle', `unknown or already-claimed handle: ${input.uploadHandle}`);
+      }
+      throw error;
+    }
+    try {
+      const prepared = await prepareGalleryImage(input.claimedPath, sanitizedPath, input.name);
+      return { input, prepared, sanitizedPath };
+    } catch (error) {
+      await rm(sanitizedPath, { force: true });
+      await rename(input.claimedPath, input.binPath).catch(() => undefined);
+      if (error instanceof GalleryValidationError) {
+        throw new GalleryError(error.code === 'invalid_image' ? 'invalid_image' : 'bad_request', error.message);
+      }
+      throw error;
+    }
+  }
+
+  private async restorePreparedGalleryImage(prepared: PreparedStagedGalleryImage): Promise<void> {
+    await rm(prepared.sanitizedPath, { force: true });
+    await rename(prepared.input.claimedPath, prepared.input.binPath).catch(() => undefined);
+  }
+
+  async createGallery(input: CreateGalleryInput, identity: string): Promise<CreateGalleryResult> {
+    return this.gitops.withMutex(async () => {
+      const key = this.key(input.project, input.name);
+      const t = this.now();
+      const existingGallery = this.galleryIndex.get(key);
+      if (existingGallery && Date.parse(existingGallery.expires_at) > t) {
+        throw new GalleryError('conflict', `${key} gallery already exists`);
+      }
+
+      const failures: GalleryImageFailure[] = [];
+      const preparedImages: PreparedStagedGalleryImage[] = [];
+      const seen = new Set<string>();
+
+      for (const image of input.images) {
+        if (seen.has(image.name)) {
+          failures.push({
+            index: image.index,
+            name: image.name,
+            error: 'conflict',
+            message: `duplicate image name: ${image.name}`,
+          });
+          continue;
+        }
+        seen.add(image.name);
+        const ext = extOf(image.name);
+        if (!GALLERY_IMAGE_EXTS.has(ext) || !isAllowed(ext, this.config)) {
+          failures.push({
+            index: image.index,
+            name: image.name,
+            error: 'invalid_image',
+            message: `gallery image extension is not allowed: .${ext}`,
+          });
+          continue;
+        }
+        const existingArtifact = this.index.get(this.key(input.project, image.name));
+        if (existingArtifact && isLive(existingArtifact, t)) {
+          failures.push({
+            index: image.index,
+            name: image.name,
+            error: 'conflict',
+            message: `${input.project}/${image.name} already exists`,
+          });
+          continue;
+        }
+        try {
+          preparedImages.push(await this.prepareGalleryStagedImage(image));
+        } catch (error) {
+          if (error instanceof GalleryError && (error.code === 'bad_handle' || error.code === 'invalid_image')) {
+            failures.push({
+              index: image.index,
+              name: image.name,
+              error: error.code,
+              message: error.message,
+            });
+            continue;
+          }
+          for (const prepared of preparedImages) await this.restorePreparedGalleryImage(prepared);
+          throw error;
+        }
+      }
+
+      if (preparedImages.length === 0) {
+        throw new GalleryError('bad_request', 'a gallery requires at least one valid image');
+      }
+
+      const nowIso = new Date(t).toISOString();
+      const expiresAt = new Date(t + input.ttlDays * 86_400_000).toISOString();
+      const touched = new Set<string>();
+      const removePaths = new Set<string>();
+      const pendingArtifacts = new Map<string, ArtifactMeta>();
+
+      if (existingGallery) {
+        touched.add(this.gallerySidecarPath(input.project, input.name));
+        for (const oldImage of existingGallery.images) {
+          const current = this.index.get(this.key(input.project, oldImage.name));
+          if (current?.gallery?.project === input.project && current.gallery.name === input.name) {
+            removePaths.add(this.artifactPath(input.project, oldImage.name));
+            removePaths.add(this.sidecarPath(input.project, oldImage.name));
+          }
+        }
+      }
+
+      const galleryImages = sortGalleryImages(
+        preparedImages.map(({ input: image }) => ({
+          name: image.name,
+          caption: image.caption,
+          alt: image.alt,
+          group: image.group,
+          metadata: image.metadata,
+        })),
+      );
+      const gallery: GalleryMeta = {
+        schema: 1,
+        project: input.project,
+        name: input.name,
+        title: input.title,
+        description: input.description,
+        metadata: input.metadata,
+        images: galleryImages,
+        created_by: identity,
+        updated_by: identity,
+        created_at: nowIso,
+        updated_at: nowIso,
+        expires_at: expiresAt,
+      };
+
+      try {
+        for (const prepared of preparedImages) {
+          const artifactRel = this.artifactPath(input.project, prepared.input.name);
+          const sidecarRel = this.sidecarPath(input.project, prepared.input.name);
+          const existingArtifact = this.index.get(this.key(input.project, prepared.input.name));
+          if (existingArtifact) {
+            removePaths.add(artifactRel);
+            removePaths.add(sidecarRel);
+          }
+          touched.add(artifactRel);
+          touched.add(sidecarRel);
+        }
+
+        if (removePaths.size > 0) await this.gitops.removeTracked([...removePaths]);
+
+        for (const prepared of preparedImages) {
+          const abs = this.artifactAbs(input.project, prepared.input.name);
+          await mkdir(dirname(abs), { recursive: true });
+          if (prepared.prepared.kind === 'svg') {
+            await rename(prepared.sanitizedPath, abs);
+          } else {
+            await link(prepared.input.claimedPath, abs);
+          }
+          const image = gallery.images.find((candidate) => candidate.name === prepared.input.name)!;
+          const artifactMeta = this.galleryArtifactMeta(
+            gallery,
+            image,
+            prepared.prepared.sizeBytes,
+            prepared.prepared.contentType,
+            identity,
+            nowIso,
+          );
+          await this.writeSidecar(artifactMeta);
+          pendingArtifacts.set(this.key(input.project, image.name), artifactMeta);
+        }
+
+        const galleryRel = await this.writeGallerySidecar(gallery);
+        touched.add(galleryRel);
+        await this.gitops.addAll([...touched]);
+        await this.gitops.commit(`gallery publish: ${key} by ${identity}`);
+      } catch (error) {
+        await this.gitops.rollbackPaths([...new Set([...touched, ...removePaths])]).catch(() => undefined);
+        for (const prepared of preparedImages) await this.restorePreparedGalleryImage(prepared);
+        throw new GalleryError(
+          'internal',
+          `gallery publish failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+
+      if (existingGallery) {
+        for (const oldImage of existingGallery.images) {
+          this.index.delete(this.key(input.project, oldImage.name));
+        }
+      }
+      for (const [artifactKey, meta] of pendingArtifacts) this.index.set(artifactKey, meta);
+      this.galleryIndex.set(key, gallery);
+      this.gitops.schedulePush();
+      return {
+        gallery,
+        failures,
+        consumedHandles: preparedImages.map((prepared) => prepared.input.uploadHandle),
+      };
+    });
+  }
+
+  async updateGallery(input: UpdateGalleryInput, identity: string): Promise<UpdateGalleryResult> {
+    return this.gitops.withMutex(async () => {
+      const key = this.key(input.project, input.name);
+      const current = this.galleryIndex.get(key);
+      if (!current || Date.parse(current.expires_at) <= this.now()) {
+        throw new GalleryError('not_found', `${key} gallery not found`);
+      }
+      if (input.operations.length === 0) {
+        throw new GalleryError('bad_request', 'operations must not be empty');
+      }
+
+      const nextImages = new Map(current.images.map((image) => [image.name, { ...image }]));
+      const renames = new Map<string, string>();
+      const renamedTargets = new Set<string>();
+      const addedNames = new Set<string>();
+      const stagedAdds: GalleryStagedImage[] = [];
+      const changedImages = new Set<string>();
+      let title = current.title;
+      let description = current.description;
+      let metadata = current.metadata;
+      let expiresAt = current.expires_at;
+
+      for (const operation of input.operations) {
+        if (operation.op === 'add') {
+          const image = operation.image;
+          if (nextImages.has(image.name)) {
+            throw new GalleryError('conflict', `image already exists in gallery: ${image.name}`);
+          }
+          const existing = this.index.get(this.key(input.project, image.name));
+          if (existing && isLive(existing, this.now())) {
+            throw new GalleryError('conflict', `${input.project}/${image.name} already exists`);
+          }
+          nextImages.set(image.name, {
+            name: image.name,
+            caption: image.caption,
+            alt: image.alt,
+            group: image.group,
+            metadata: image.metadata,
+          });
+          stagedAdds.push(image);
+          addedNames.add(image.name);
+          changedImages.add(image.name);
+          continue;
+        }
+        if (operation.op === 'remove') {
+          if (addedNames.has(operation.name) || renamedTargets.has(operation.name)) {
+            throw new GalleryError(
+              'bad_request',
+              `cannot remove ${operation.name} after adding or renaming it in the same batch`,
+            );
+          }
+          if (!nextImages.delete(operation.name)) {
+            throw new GalleryError('not_found', `image not found in gallery: ${operation.name}`);
+          }
+          changedImages.add(operation.name);
+          continue;
+        }
+        if (operation.op === 'rename') {
+          if (addedNames.has(operation.name) || renamedTargets.has(operation.name)) {
+            throw new GalleryError(
+              'bad_request',
+              `cannot rename ${operation.name} after adding or renaming it in the same batch`,
+            );
+          }
+          const image = nextImages.get(operation.name);
+          if (!image) throw new GalleryError('not_found', `image not found in gallery: ${operation.name}`);
+          if (nextImages.has(operation.newName)) {
+            throw new GalleryError('conflict', `image already exists in gallery: ${operation.newName}`);
+          }
+          const existing = this.index.get(this.key(input.project, operation.newName));
+          if (existing && isLive(existing, this.now())) {
+            throw new GalleryError('conflict', `${input.project}/${operation.newName} already exists`);
+          }
+          nextImages.delete(operation.name);
+          nextImages.set(operation.newName, { ...image, name: operation.newName });
+          renames.set(operation.name, operation.newName);
+          renamedTargets.add(operation.newName);
+          changedImages.add(operation.name);
+          changedImages.add(operation.newName);
+          continue;
+        }
+        if (operation.op === 'update_image') {
+          const image = nextImages.get(operation.name);
+          if (!image) throw new GalleryError('not_found', `image not found in gallery: ${operation.name}`);
+          nextImages.set(operation.name, {
+            ...image,
+            caption: operation.caption === undefined ? image.caption : operation.caption,
+            alt: operation.alt === undefined ? image.alt : operation.alt,
+            group: operation.group === undefined ? image.group : operation.group,
+            metadata: operation.metadata ?? image.metadata,
+          });
+          changedImages.add(operation.name);
+          continue;
+        }
+        if (operation.op === 'update_gallery') {
+          title = operation.title ?? title;
+          description = operation.description ?? description;
+          metadata = operation.metadata ?? metadata;
+          continue;
+        }
+        expiresAt = new Date(this.now() + operation.ttlDays * 86_400_000).toISOString();
+        for (const imageName of nextImages.keys()) changedImages.add(imageName);
+      }
+
+      if (nextImages.size === 0) {
+        throw new GalleryError('bad_request', 'a gallery must retain at least one image');
+      }
+
+      const preparedAdds: PreparedStagedGalleryImage[] = [];
+      try {
+        for (const image of stagedAdds) {
+          const ext = extOf(image.name);
+          if (!GALLERY_IMAGE_EXTS.has(ext) || !isAllowed(ext, this.config)) {
+            throw new GalleryError('invalid_image', `gallery image extension is not allowed: .${ext}`);
+          }
+          preparedAdds.push(await this.prepareGalleryStagedImage(image));
+        }
+      } catch (error) {
+        for (const prepared of preparedAdds) await this.restorePreparedGalleryImage(prepared);
+        throw error;
+      }
+
+      const nowIso = new Date(this.now()).toISOString();
+      const nextGallery: GalleryMeta = {
+        ...current,
+        title,
+        description,
+        metadata,
+        images: sortGalleryImages([...nextImages.values()]),
+        updated_by: identity,
+        updated_at: nowIso,
+        expires_at: expiresAt,
+      };
+      const touched = new Set<string>([this.gallerySidecarPath(input.project, input.name)]);
+      const removePaths = new Set<string>();
+      const nextArtifactMetas = new Map<string, ArtifactMeta>();
+
+      const removedNames = current.images
+        .map((image) => image.name)
+        .filter((name) => !nextImages.has(name) && !renames.has(name));
+
+      try {
+        for (const [oldName, newName] of renames) {
+          const oldAbs = this.artifactAbs(input.project, oldName);
+          const newAbs = this.artifactAbs(input.project, newName);
+          await rename(oldAbs, newAbs);
+          removePaths.add(this.artifactPath(input.project, oldName));
+          removePaths.add(this.sidecarPath(input.project, oldName));
+          touched.add(this.artifactPath(input.project, newName));
+          touched.add(this.sidecarPath(input.project, newName));
+        }
+        for (const removedName of removedNames) {
+          removePaths.add(this.artifactPath(input.project, removedName));
+          removePaths.add(this.sidecarPath(input.project, removedName));
+        }
+        for (const prepared of preparedAdds) {
+          const existing = this.index.get(this.key(input.project, prepared.input.name));
+          if (existing) {
+            removePaths.add(this.artifactPath(input.project, prepared.input.name));
+            removePaths.add(this.sidecarPath(input.project, prepared.input.name));
+          }
+        }
+        if (removePaths.size > 0) await this.gitops.removeTracked([...removePaths]);
+
+        for (const prepared of preparedAdds) {
+          const abs = this.artifactAbs(input.project, prepared.input.name);
+          await mkdir(dirname(abs), { recursive: true });
+          if (prepared.prepared.kind === 'svg') {
+            await rename(prepared.sanitizedPath, abs);
+          } else {
+            await link(prepared.input.claimedPath, abs);
+          }
+          touched.add(this.artifactPath(input.project, prepared.input.name));
+          touched.add(this.sidecarPath(input.project, prepared.input.name));
+        }
+
+        for (const image of nextGallery.images) {
+          const add = preparedAdds.find((prepared) => prepared.input.name === image.name);
+          let artifactMeta: ArtifactMeta;
+          if (add) {
+            artifactMeta = this.galleryArtifactMeta(
+              nextGallery,
+              image,
+              add.prepared.sizeBytes,
+              add.prepared.contentType,
+              identity,
+              nowIso,
+            );
+          } else {
+            const oldName = [...renames.entries()].find(([, target]) => target === image.name)?.[0] ?? image.name;
+            const existing = this.index.get(this.key(input.project, oldName));
+            if (!existing) throw new GalleryError('internal', `missing backing metadata for ${oldName}`);
+            artifactMeta = {
+              ...existing,
+              name: image.name,
+              description: image.caption ?? `Image in gallery ${input.name}`,
+              agent: changedImages.has(image.name) || changedImages.has(oldName) ? identity : existing.agent,
+              updated_at: changedImages.has(image.name) || changedImages.has(oldName) ? nowIso : existing.updated_at,
+              expires_at: expiresAt,
+              gallery: { project: input.project, name: input.name },
+            };
+          }
+          if (changedImages.has(image.name) || renamedTargets.has(image.name) || artifactMeta.expires_at !== current.expires_at) {
+            const sidecarRel = await this.writeSidecar(artifactMeta);
+            touched.add(sidecarRel);
+          }
+          nextArtifactMetas.set(this.key(input.project, image.name), artifactMeta);
+        }
+
+        await this.writeGallerySidecar(nextGallery);
+        await this.gitops.addAll([...touched]);
+        await this.gitops.commit(`gallery update: ${key} by ${identity}`);
+      } catch (error) {
+        await this.gitops.rollbackPaths([...new Set([...touched, ...removePaths])]).catch(() => undefined);
+        for (const prepared of preparedAdds) await this.restorePreparedGalleryImage(prepared);
+        if (error instanceof GalleryError) throw error;
+        throw new GalleryError(
+          'internal',
+          `gallery update failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+
+      for (const image of current.images) this.index.delete(this.key(input.project, image.name));
+      for (const [artifactKey, meta] of nextArtifactMetas) this.index.set(artifactKey, meta);
+      this.galleryIndex.set(key, nextGallery);
+      this.gitops.schedulePush();
+      return {
+        gallery: nextGallery,
+        consumedHandles: preparedAdds.map((prepared) => prepared.input.uploadHandle),
+      };
+    });
+  }
+
+  async removeGallery(project: string, name: string, identity: string): Promise<void> {
+    return this.gitops.withMutex(async () => {
+      const key = this.key(project, name);
+      const gallery = this.galleryIndex.get(key);
+      if (!gallery || Date.parse(gallery.expires_at) <= this.now()) {
+        throw new GalleryError('not_found', `${key} gallery not found`);
+      }
+      const paths = [this.gallerySidecarPath(project, name)];
+      for (const image of gallery.images) {
+        const meta = this.index.get(this.key(project, image.name));
+        if (meta?.gallery?.project === project && meta.gallery.name === name) {
+          paths.push(this.artifactPath(project, image.name), this.sidecarPath(project, image.name));
+        }
+      }
+      try {
+        await this.gitops.removeTracked(paths);
+        await this.gitops.commit(`gallery delete: ${key} by ${identity}`);
+      } catch (error) {
+        await this.gitops.rollbackPaths(paths).catch(() => undefined);
+        throw new GalleryError(
+          'internal',
+          `gallery delete failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      for (const image of gallery.images) this.index.delete(this.key(project, image.name));
+      this.galleryIndex.delete(key);
+      this.gitops.schedulePush();
+    });
+  }
+
   /** Remove: live check ⇒ `not_found`; git rm + commit + cache delete. */
   remove(project: string, name: string, identity: string): Promise<void> {
     return this.gitops.withMutex(async () => {
@@ -474,6 +1106,12 @@ export class Store {
       const meta = this.index.get(key);
       if (!meta || !isLive(meta, this.now())) {
         throw new ArtifactError('not_found', `${key} not found`);
+      }
+      if (meta.gallery) {
+        throw new ArtifactError(
+          'bad_request',
+          `${key} is owned by gallery ${meta.gallery.project}/${meta.gallery.name}; use manage_gallery`,
+        );
       }
       await this.gitops.removeTracked([this.artifactPath(project, name), this.sidecarPath(project, name)]);
       await this.gitops.commit(`delete: ${key} by ${identity}`);
@@ -490,6 +1128,12 @@ export class Store {
       const meta = this.index.get(key);
       if (!meta || !isLive(meta, this.now())) {
         throw new ArtifactError('not_found', `${key} not found`);
+      }
+      if (meta.gallery) {
+        throw new ArtifactError(
+          'bad_request',
+          `${key} is owned by gallery ${meta.gallery.project}/${meta.gallery.name}; update the gallery expiry instead`,
+        );
       }
       const updated: ArtifactMeta = {
         ...meta,
@@ -514,24 +1158,36 @@ export class Store {
     return this.gitops.withMutex(async () => {
       const t = this.now();
       const expired = [...this.index.values()].filter((m) => !isLive(m, t));
-      if (expired.length === 0) return 0;
+      const expiredGalleries = [...this.galleryIndex.values()].filter(
+        (gallery) => Date.parse(gallery.expires_at) <= t,
+      );
+      if (expired.length === 0 && expiredGalleries.length === 0) return 0;
 
       const paths: string[] = [];
       for (const m of expired) {
         paths.push(this.artifactPath(m.project, m.name), this.sidecarPath(m.project, m.name));
       }
+      for (const gallery of expiredGalleries) {
+        paths.push(this.gallerySidecarPath(gallery.project, gallery.name));
+      }
       await this.gitops.removeTracked(paths);
 
       const names = expired.map((m) => this.key(m.project, m.name));
       const listed = names.length > 5 ? [...names.slice(0, 5), '…'] : names;
-      await this.gitops.commit(`expire: ${expired.length} artifact(s): ${listed.join(', ')}`);
+      const message = expiredGalleries.length === 0
+        ? `expire: ${expired.length} artifact(s): ${listed.join(', ')}`
+        : `expire: ${expired.length} artifact(s), ${expiredGalleries.length} gallery(s): ${listed.join(', ')}`;
+      await this.gitops.commit(message);
 
       for (const m of expired) {
         await this.deleteCache(m.project, m.name);
         this.index.delete(this.key(m.project, m.name));
       }
+      for (const gallery of expiredGalleries) {
+        this.galleryIndex.delete(this.key(gallery.project, gallery.name));
+      }
       this.gitops.schedulePush();
-      return expired.length;
+      return expired.length + expiredGalleries.length;
     });
   }
 
@@ -547,36 +1203,90 @@ export class Store {
   rebuildIndex(): Promise<void> {
     return this.gitops.withMutex(async () => {
       this.index.clear();
+      this.galleryIndex.clear();
       const indexRoot = join(this.repoDir, '.index');
-      if (!existsSync(indexRoot)) return;
-
-      const entries = await readdir(indexRoot, { recursive: true, withFileTypes: true });
       const orphaned: string[] = [];
-      for (const entry of entries) {
-        if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
-        const abs = join(entry.parentPath, entry.name);
-        const rel = abs.slice(this.repoDir.length + 1);
+      if (existsSync(indexRoot)) {
+        const entries = await readdir(indexRoot, { recursive: true, withFileTypes: true });
+        for (const entry of entries) {
+          if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+          const abs = join(entry.parentPath, entry.name);
+          const rel = abs.slice(this.repoDir.length + 1);
 
-        let meta: ArtifactMeta;
-        try {
-          meta = JSON.parse(await readFile(abs, 'utf8')) as ArtifactMeta;
-        } catch {
-          console.warn(`index rebuild: invalid JSON sidecar skipped: ${rel}`);
-          continue;
+          let meta: ArtifactMeta;
+          try {
+            meta = JSON.parse(await readFile(abs, 'utf8')) as ArtifactMeta;
+          } catch {
+            console.warn(`index rebuild: invalid JSON sidecar skipped: ${rel}`);
+            continue;
+          }
+          if (meta.schema !== 1) {
+            console.warn(`index rebuild: unsupported schema ${String(meta.schema)} skipped: ${rel}`);
+            continue;
+          }
+          if (!existsSync(join(this.repoDir, this.artifactPath(meta.project, meta.name)))) {
+            orphaned.push(rel);
+            continue;
+          }
+          this.index.set(this.key(meta.project, meta.name), meta);
         }
-        if (meta.schema !== 1) {
-          console.warn(`index rebuild: unsupported schema ${String(meta.schema)} skipped: ${rel}`);
-          continue;
-        }
-        if (!existsSync(join(this.repoDir, this.artifactPath(meta.project, meta.name)))) {
-          orphaned.push(rel);
-          continue;
-        }
-        this.index.set(this.key(meta.project, meta.name), meta);
       }
 
-      if (orphaned.length > 0) {
-        await this.gitops.removeTracked(orphaned);
+      const galleryRoot = join(this.repoDir, '.galleries');
+      if (existsSync(galleryRoot)) {
+        const entries = await readdir(galleryRoot, { recursive: true, withFileTypes: true });
+        for (const entry of entries) {
+          if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+          const abs = join(entry.parentPath, entry.name);
+          const rel = abs.slice(this.repoDir.length + 1);
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(await readFile(abs, 'utf8'));
+          } catch {
+            console.warn(`gallery rebuild: invalid JSON sidecar skipped: ${rel}`);
+            continue;
+          }
+          const gallery = parseGalleryMeta(parsed);
+          if (gallery === null || this.gallerySidecarPath(gallery.project, gallery.name) !== rel) {
+            console.warn(`gallery rebuild: malformed sidecar skipped: ${rel}`);
+            continue;
+          }
+          const complete = gallery.images.every((image) => {
+            const artifact = this.index.get(this.key(gallery.project, image.name));
+            return artifact?.gallery?.project === gallery.project && artifact.gallery.name === gallery.name;
+          });
+          if (!complete || gallery.images.length === 0) {
+            console.warn(`gallery rebuild: incomplete gallery removed: ${rel}`);
+            orphaned.push(rel);
+            for (const artifact of this.index.values()) {
+              if (artifact.gallery?.project === gallery.project && artifact.gallery.name === gallery.name) {
+                orphaned.push(
+                  this.artifactPath(artifact.project, artifact.name),
+                  this.sidecarPath(artifact.project, artifact.name),
+                );
+                this.index.delete(this.key(artifact.project, artifact.name));
+              }
+            }
+            continue;
+          }
+          this.galleryIndex.set(this.key(gallery.project, gallery.name), gallery);
+        }
+      }
+
+      for (const artifact of [...this.index.values()]) {
+        if (!artifact.gallery) continue;
+        if (!this.galleryIndex.has(this.key(artifact.gallery.project, artifact.gallery.name))) {
+          orphaned.push(
+            this.artifactPath(artifact.project, artifact.name),
+            this.sidecarPath(artifact.project, artifact.name),
+          );
+          this.index.delete(this.key(artifact.project, artifact.name));
+        }
+      }
+
+      const uniqueOrphaned = [...new Set(orphaned)];
+      if (uniqueOrphaned.length > 0) {
+        await this.gitops.removeTracked(uniqueOrphaned);
         await this.gitops.commit('recover: startup reconciliation');
         this.gitops.schedulePush();
       }

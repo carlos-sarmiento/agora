@@ -27,7 +27,7 @@ export function registerMcpRoutes(
   bearerAuth: MiddlewareHandler<Env>,
   buildServer: (identity: string) => McpServer,
 ): void {
-  app.post('/mcp', bearerAuth, bodyLimit({ maxSize: 80 * 1024 * 1024 }), async (c) => {
+  app.post('/mcp', bearerAuth, bodyLimit({ maxSize: 1024 * 1024 }), async (c) => {
     const { incoming, outgoing } = c.env; // R7
     let body: unknown;
     try {

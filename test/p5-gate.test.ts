@@ -130,6 +130,17 @@ async function call(base: string, name: string, args: unknown): Promise<any> {
   return text ? JSON.parse(text) : json;
 }
 
+/** Upload raw bytes ⇒ handle. */
+async function upload(base: string, buf: Buffer): Promise<string> {
+  const up = await fetch(`${base}/upload`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${TOKEN}` },
+    body: buf,
+  });
+  const { handle } = (await up.json()) as { handle: string };
+  return handle;
+}
+
 /** Latest commit subjects in the working repo (newest first). */
 function gitLog(repoDir: string): string[] {
   return execFileSync('git', ['-C', repoDir, 'log', '--pretty=%s'], { encoding: 'utf8' })
@@ -151,7 +162,7 @@ describe('P5 gate — expiry across read surfaces + sweep', () => {
     const pub = await call(ctx.base, 'publish_artifact', {
       project: 'p5',
       name: 'doc.md',
-      content_text: '# Heading\n\nbody',
+      upload_handle: await upload(ctx.base, Buffer.from('# Heading\n\nbody')),
       description: 'a doc',
       ttl_days: 1,
     });
@@ -222,7 +233,7 @@ describe('P5 gate — healthz', () => {
     await call(ctx.base, 'publish_artifact', {
       project: 'p5',
       name: 'a.txt',
-      content_text: 'hi',
+      upload_handle: await upload(ctx.base, Buffer.from('hi')),
       description: 'x',
       ttl_days: 7,
     });
@@ -267,7 +278,7 @@ describe('P5 gate — special routes + caching', () => {
     await call(ctx.base, 'publish_artifact', {
       project: 'p5',
       name: 'note.txt',
-      content_text: 'hi',
+      upload_handle: await upload(ctx.base, Buffer.from('hi')),
       description: 'x',
       ttl_days: 7,
     });
@@ -281,7 +292,7 @@ describe('P5 gate — special routes + caching', () => {
     const out = await call(ctx.base, 'publish_artifact', {
       project: 'mcp',
       name: 'x.txt',
-      content_text: 'hi',
+      upload_handle: await upload(ctx.base, Buffer.from('hi')),
       description: 'x',
       ttl_days: 7,
     });
@@ -292,7 +303,7 @@ describe('P5 gate — special routes + caching', () => {
     await call(ctx.base, 'publish_artifact', {
       project: 'p5',
       name: 'page.md',
-      content_text: '# Title\n\nbody',
+      upload_handle: await upload(ctx.base, Buffer.from('# Title\n\nbody')),
       description: 'x',
       ttl_days: 7,
     });
@@ -319,7 +330,7 @@ describe('P5 gate — sweeper interval wiring', () => {
     await call(ctx.base, 'publish_artifact', {
       project: 'p5',
       name: 'ephemeral.txt',
-      content_text: 'gone soon',
+      upload_handle: await upload(ctx.base, Buffer.from('gone soon')),
       description: 'x',
       ttl_days: 1,
     });

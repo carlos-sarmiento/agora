@@ -1,18 +1,29 @@
-// The five MCP tools. Per the validation split, the zod
+// Agora's artifact and gallery MCP tools. Per the validation split, the zod
 // shapes declare TYPES only (everything but project/name optional); the
 // handlers do ALL domain validation and return machine-parseable errors.
 //
-// Content arrives inline (content_text / content_base64) or via an upload
-// handle; kind:'bundle' unpacks a zip through the store's atomic claim path.
+// Content arrives via an upload handle; kind:'bundle' unpacks a zip through
+// the store's atomic claim path.
 
 import { z } from 'zod';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { Config } from './config.js';
-import { ArtifactError, StagedBytesGoneError, type ContentSource, type PublishInput, type Store } from './store.js';
+import {
+  ArtifactError,
+  GalleryError,
+  StagedBytesGoneError,
+  type ContentSource,
+  type GalleryImageFailure,
+  type GalleryStagedImage,
+  type GalleryUpdateOperation,
+  type PublishInput,
+  type Store,
+} from './store.js';
 import { Staging, StagingError } from './staging.js';
-import { isZipMagic, ZipError } from './zip.js';
+import { ZipError } from './zip.js';
 import { extOf, isAllowed, normalizeName, validateName, validateProject, RESERVED_PROJECT_NAMES } from './names.js';
-import type { ArtifactMeta, GitOrigin } from './types.js';
+import type { ArtifactMeta, GalleryMeta, GitOrigin, JsonObject } from './types.js';
+import { GALLERY_IMAGE_EXTS, GalleryValidationError, normalizeMetadata } from './gallery.js';
 
 export interface McpDeps {
   config: Config;
@@ -34,12 +45,21 @@ type ErrorCode =
   | 'too_large'
   | 'forbidden_extension'
   | 'bad_handle'
+  | 'bad_metadata'
+  | 'invalid_image'
   | 'not_a_zip'
   | 'zip_unsafe'
   | 'bad_request'
   | 'internal';
 
 type ToolResult = { content: { type: 'text'; text: string }[]; isError?: boolean };
+
+interface GalleryInputFailure {
+  index: number;
+  name: string;
+  error: ErrorCode;
+  message: string;
+}
 
 function ok(payload: unknown): ToolResult {
   return { content: [{ type: 'text', text: JSON.stringify(payload) }] };
@@ -55,6 +75,24 @@ function fail(code: ErrorCode, message: string, extras?: Record<string, unknown>
 /** metadata plus its `url`, derived from config.base_url + scheme. */
 function withUrl(meta: ArtifactMeta, baseUrl: string): ArtifactMeta & { url: string } {
   return { ...meta, url: `${baseUrl}/${meta.project}/${meta.name}` };
+}
+
+function withGalleryUrls(gallery: GalleryMeta, baseUrl: string, store: Store) {
+  return {
+    ...gallery,
+    url: `${baseUrl}/${gallery.project}/gallery/${gallery.name}`,
+    zip_url: `${baseUrl}/${gallery.project}/gallery/${gallery.name}/download.zip`,
+    images: gallery.images.map((image) => {
+      const artifact = store.get(gallery.project, image.name);
+      return {
+        ...image,
+        url: `${baseUrl}/${gallery.project}/${image.name}`,
+        raw_url: `${baseUrl}/${gallery.project}/${image.name}?raw=1`,
+        size_bytes: artifact?.size_bytes,
+        content_type: artifact?.content_type,
+      };
+    }),
+  };
 }
 
 /**
@@ -90,7 +128,7 @@ function fromArtifactError(e: ArtifactError): ToolResult {
 }
 
 /**
- * Build a fresh McpServer with the five tools bound to `identity` (D47 — a new
+ * Build a fresh McpServer with the tools bound to `identity` (D47 — a new
  * instance per POST; identity captured in the closure).
  */
 export function buildMcpServer(identity: string, deps: McpDeps, version: string): McpServer {
@@ -103,12 +141,10 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
     {
       title: 'Publish artifact',
       description:
-        "Publish a file to the Agora host and get a shareable URL. Provide exactly one of content_text (raw text), content_base64 (≤50MB decoded), or upload_handle (from POST {base_url}/upload — send raw bytes with your bearer token, response gives the handle). kind:'bundle' unpacks a zip as a static site served at the artifact URL. description is required on first publish. If project/name already exists you get a conflict error carrying the existing artifact's metadata — pass overwrite:true only after confirming you want to replace it. TTL defaults to 7 days, max 30.",
+        "Publish an uploaded artifact to the Agora host and get a shareable URL. First POST raw bytes to {base_url}/upload with your bearer token, then provide the returned upload_handle here. File bytes are not accepted directly in MCP calls. kind:'bundle' unpacks an uploaded zip as a static site served at the artifact URL. description is required on first publish. If project/name already exists you get a conflict error carrying the existing artifact's metadata — pass overwrite:true only after confirming you want to replace it. TTL defaults to 7 days, max 30.",
       inputSchema: {
         project: z.string(),
         name: z.string(),
-        content_text: z.string().optional(),
-        content_base64: z.string().optional(),
         upload_handle: z.string().optional(),
         kind: z.enum(['auto', 'bundle']).optional(),
         description: z.string().optional(),
@@ -130,8 +166,6 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
   async function handlePublish(args: {
     project: string;
     name: string;
-    content_text?: string;
-    content_base64?: string;
     upload_handle?: string;
     kind?: 'auto' | 'bundle';
     description?: string;
@@ -143,12 +177,8 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
     if ('content' in names) return names; // ToolResult
     const { project, name } = names;
 
-    // Exactly one content source (bad_request for zero/multiple).
-    const sources = [args.content_text, args.content_base64, args.upload_handle].filter(
-      (v) => v !== undefined,
-    );
-    if (sources.length !== 1) {
-      return fail('bad_request', 'provide exactly one of content_text, content_base64, upload_handle');
+    if (args.upload_handle === undefined) {
+      return fail('bad_request', 'provide upload_handle from POST /upload');
     }
 
     // TTL: handler applies default + range check.
@@ -177,21 +207,14 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
 
     // ---- kind: bundle ---------------------------------------
     // A bundle's NAME needs no extension and any extension it has is ignored by
-    // the whitelist; the CONTENT must be a zip. Inline content is decoded
-    // to a Buffer (magic-checked here) and handed to the store as an in-memory
-    // ZipSource; an upload_handle reads the archive from its `.bin`. The store
-    // runs validation FIRST, then extracts — a rejection surfaces the exact
-    // ZipError code and (for staged bundles) leaves the handle claimable.
+    // the whitelist; the CONTENT must be an uploaded zip. The store runs
+    // validation FIRST, then extracts — a rejection surfaces the exact
+    // ZipError code and leaves the handle claimable.
     if (kind === 'bundle') {
       if (args.upload_handle !== undefined) {
         return handlePublishBundleFromHandle(args.upload_handle, core);
       }
-      const inline = resolveInlineBuffer(args);
-      if ('content' in inline) return inline; // ToolResult (too_large)
-      if (!isZipMagic(inline.buffer)) {
-        return fail('not_a_zip', 'bundle content is not a zip (missing PK\\x03\\x04 magic)');
-      }
-      return publishToStore({ bundle: { buffer: inline.buffer } }, core);
+      return fail('bad_request', 'bundle content must be uploaded with upload_handle');
     }
 
     // ---- kind: auto -------------------------------------------------------
@@ -205,41 +228,8 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
       return fail('forbidden_extension', `extension not allowed: .${ext}`);
     }
 
-    // Resolve content to a Buffer. Inline caps per D27; upload handle per D25.
-    if (args.content_text !== undefined || args.content_base64 !== undefined) {
-      const inline = resolveInlineBuffer(args);
-      if ('content' in inline) return inline; // ToolResult (too_large)
-      return doPublish({ ...core, content: inline.buffer });
-    }
     // upload_handle: read the staged bytes, publish, consume only on success.
-    return handlePublishFromHandle(args.upload_handle!, core);
-  }
-
-  /**
-   * Decode the single inline content source (content_text or content_base64) to
-   * a Buffer, enforcing the caps. Returns the Buffer or a `too_large`
-   * ToolResult. The caller has already ensured exactly one inline source is set
-   * (upload_handle is handled separately).
-   */
-  function resolveInlineBuffer(args: {
-    content_text?: string;
-    content_base64?: string;
-  }): { buffer: Buffer } | ToolResult {
-    if (args.content_text !== undefined) {
-      const buf = Buffer.from(args.content_text, 'utf8');
-      if (buf.byteLength > 10 * 1024 * 1024) {
-        return fail('too_large', 'content_text exceeds 10 MB');
-      }
-      return { buffer: buf };
-    }
-    if (args.content_base64!.length > 70_000_000) {
-      return fail('too_large', 'content_base64 exceeds 70,000,000 characters');
-    }
-    const buf = Buffer.from(args.content_base64!, 'base64');
-    if (buf.byteLength > config.max_inline_mb * 1024 * 1024) {
-      return fail('too_large', `decoded content exceeds ${config.max_inline_mb} MB`);
-    }
-    return { buffer: buf };
+    return handlePublishFromHandle(args.upload_handle, core);
   }
 
   interface PublishCore {
@@ -317,15 +307,11 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
     return result;
   }
 
-  async function doPublish(p: PublishCore & { content: Buffer }): Promise<ToolResult> {
-    return publishToStore({ content: p.content }, p);
-  }
-
   /**
-   * Shared store.publish call for inline (Buffer), staged (rename-claim), and
-   * bundle (zip-extract) content sources. `kind: 'auto'` is passed as undefined
-   * so store.kindFor() applies D21 (.md ⇒ markdown, every other whitelisted ext
-   * ⇒ file); `kind: 'bundle'` forces the bundle kind.
+   * Shared store.publish call for staged (rename-claim) and bundle
+   * (zip-extract) content sources. `kind: 'auto'` is passed as undefined so
+   * store.kindFor() applies D21 (.md ⇒ markdown, every other whitelisted ext ⇒
+   * file); `kind: 'bundle'` forces the bundle kind.
    */
   async function publishToStore(source: ContentSource, core: PublishCore): Promise<ToolResult> {
     const input: PublishInput = {
@@ -448,6 +434,388 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
       }
     },
   );
+
+  const galleryImageSchema = z.object({
+    name: z.string(),
+    upload_handle: z.string(),
+    caption: z.string().nullable().optional(),
+    alt: z.string().nullable().optional(),
+    group: z.string().nullable().optional(),
+    metadata: z.record(z.string(), z.unknown()).optional(),
+  });
+  const galleryOperationSchema = z.object({
+    op: z.enum(['add', 'remove', 'rename', 'update_image', 'update_gallery', 'set_expiry']),
+    name: z.string().optional(),
+    new_name: z.string().optional(),
+    upload_handle: z.string().optional(),
+    caption: z.string().nullable().optional(),
+    alt: z.string().nullable().optional(),
+    group: z.string().nullable().optional(),
+    metadata: z.record(z.string(), z.unknown()).optional(),
+    title: z.string().optional(),
+    description: z.string().nullable().optional(),
+    ttl_days: z.number().optional(),
+  });
+
+  server.registerTool(
+    'manage_gallery',
+    {
+      title: 'Manage gallery',
+      description:
+        'Create, incrementally update, or delete a gallery. Gallery images are normal Agora artifacts at /{project}/{filename}, but their expiry and deletion are controlled by the gallery. Create accepts valid images and returns per-image errors for rejected inputs. Update takes an atomic operations array: if any operation fails, none are applied.',
+      inputSchema: {
+        action: z.enum(['create', 'update', 'delete']),
+        project: z.string(),
+        name: z.string(),
+        title: z.string().optional(),
+        description: z.string().optional(),
+        metadata: z.record(z.string(), z.unknown()).optional(),
+        ttl_days: z.number().optional(),
+        images: z.array(galleryImageSchema).optional(),
+        operations: z.array(galleryOperationSchema).optional(),
+      },
+    },
+    async (args): Promise<ToolResult> => {
+      const names = resolveNames(args.project, args.name);
+      if ('content' in names) return names;
+
+      if (args.action === 'delete') {
+        try {
+          await store.removeGallery(names.project, names.name, identity);
+          return ok({ deleted: true, project: names.project, name: names.name });
+        } catch (error) {
+          return fromGalleryError(error);
+        }
+      }
+
+      if (args.action === 'create') {
+        const title = boundedText(args.title, 'title', 1, 200);
+        if (typeof title !== 'string') return title;
+        const description = boundedOptionalText(args.description, 'description', 2_000);
+        if (typeof description !== 'string') return description;
+        const ttl = resolveTtl(args.ttl_days);
+        if (typeof ttl !== 'number') return ttl;
+        let galleryMetadata: JsonObject;
+        try {
+          galleryMetadata = normalizeMetadata(args.metadata);
+        } catch (error) {
+          return metadataFailure(error);
+        }
+        if (!args.images || args.images.length === 0) {
+          return fail('bad_request', 'images must contain at least one upload');
+        }
+
+        const candidates: GalleryStagedImage[] = [];
+        const inputFailures: Array<GalleryImageFailure | GalleryInputFailure> = [];
+        for (const [index, raw] of args.images.entries()) {
+          const parsed = resolveGalleryImage(raw, index);
+          if ('error' in parsed) {
+            inputFailures.push(parsed);
+          } else {
+            candidates.push(parsed);
+          }
+        }
+        if (candidates.length === 0) {
+          return fail('bad_request', 'a gallery requires at least one valid image', {
+            image_errors: inputFailures,
+          });
+        }
+
+        try {
+          const result = await store.createGallery(
+            {
+              project: names.project,
+              name: names.name,
+              title,
+              description,
+              metadata: galleryMetadata,
+              ttlDays: ttl,
+              images: candidates,
+            },
+            identity,
+          );
+          for (const handle of result.consumedHandles) {
+            await staging.consume(handle).catch(() => undefined);
+          }
+          return ok({
+            gallery: withGalleryUrls(result.gallery, config.base_url, store),
+            image_errors: [...inputFailures, ...result.failures],
+          });
+        } catch (error) {
+          return fromGalleryError(error, { image_errors: inputFailures });
+        }
+      }
+
+      if (!args.operations || args.operations.length === 0) {
+        return fail('bad_request', 'operations must contain at least one operation');
+      }
+      const operations: GalleryUpdateOperation[] = [];
+      for (const [index, raw] of args.operations.entries()) {
+        const parsed = resolveGalleryOperation(raw, index);
+        if ('content' in parsed) return parsed;
+        operations.push(parsed);
+      }
+      try {
+        const result = await store.updateGallery(
+          { project: names.project, name: names.name, operations },
+          identity,
+        );
+        for (const handle of result.consumedHandles) {
+          await staging.consume(handle).catch(() => undefined);
+        }
+        return ok({ gallery: withGalleryUrls(result.gallery, config.base_url, store) });
+      } catch (error) {
+        return fromGalleryError(error);
+      }
+    },
+  );
+
+  server.registerTool(
+    'get_gallery',
+    {
+      title: 'Get gallery',
+      description: 'Get one live gallery, its image metadata, direct artifact URLs, and ZIP URL.',
+      inputSchema: { project: z.string(), name: z.string() },
+    },
+    async (args): Promise<ToolResult> => {
+      const names = resolveNames(args.project, args.name);
+      if ('content' in names) return names;
+      const gallery = store.getGallery(names.project, names.name);
+      if (!gallery) return fail('not_found', `${names.project}/${names.name} gallery not found`);
+      return ok(withGalleryUrls(gallery, config.base_url, store));
+    },
+  );
+
+  server.registerTool(
+    'list_galleries',
+    {
+      title: 'List galleries',
+      description: 'List live galleries, optionally filtered by project or creating/updating agent.',
+      inputSchema: { project: z.string().optional(), agent: z.string().optional() },
+    },
+    async (args): Promise<ToolResult> => {
+      const project = args.project === undefined ? undefined : normalizeName(args.project);
+      let galleries = store.listGalleries();
+      if (project !== undefined) galleries = galleries.filter((gallery) => gallery.project === project);
+      if (args.agent !== undefined) {
+        galleries = galleries.filter(
+          (gallery) => gallery.created_by === args.agent || gallery.updated_by === args.agent,
+        );
+      }
+      return ok({
+        galleries: galleries.map((gallery) => withGalleryUrls(gallery, config.base_url, store)),
+      });
+    },
+  );
+
+  function boundedText(
+    value: string | undefined,
+    label: string,
+    min: number,
+    max: number,
+  ): string | ToolResult {
+    if (value === undefined || value.length < min || value.length > max) {
+      return fail('bad_request', `${label} must be ${min}–${max} characters`);
+    }
+    return value;
+  }
+
+  function boundedOptionalText(
+    value: string | undefined,
+    label: string,
+    max: number,
+  ): string | ToolResult {
+    if (value === undefined) return '';
+    if (value.length > max) return fail('bad_request', `${label} must be at most ${max} characters`);
+    return value;
+  }
+
+  function nullableField(
+    value: string | null | undefined,
+    label: string,
+    max: number,
+  ): string | null | ToolResult {
+    if (value === undefined || value === null) return value ?? null;
+    if (value.length > max) return fail('bad_request', `${label} must be at most ${max} characters`);
+    return value;
+  }
+
+  function metadataFailure(error: unknown): ToolResult {
+    if (error instanceof GalleryValidationError) return fail('bad_metadata', error.message);
+    return fail('bad_metadata', error instanceof Error ? error.message : String(error));
+  }
+
+  function resolveGalleryImage(
+    raw: {
+      name: string;
+      upload_handle: string;
+      caption?: string | null;
+      alt?: string | null;
+      group?: string | null;
+      metadata?: Record<string, unknown>;
+    },
+    index: number,
+  ): GalleryStagedImage | GalleryInputFailure {
+    const name = normalizeName(raw.name);
+    if (!validateName(name)) {
+      return { index, name, error: 'invalid_name', message: `invalid image name: ${raw.name}` };
+    }
+    const ext = extOf(name);
+    if (!GALLERY_IMAGE_EXTS.has(ext) || !isAllowed(ext, config)) {
+      return { index, name, error: 'invalid_image', message: `gallery image extension is not allowed: .${ext}` };
+    }
+    const caption = nullableField(raw.caption, 'caption', 1_000);
+    if (caption && typeof caption !== 'string') return { index, name, ...JSON.parse(caption.content[0]!.text) };
+    const alt = nullableField(raw.alt, 'alt', 1_000);
+    if (alt && typeof alt !== 'string') return { index, name, ...JSON.parse(alt.content[0]!.text) };
+    const group = nullableField(raw.group, 'group', 100);
+    if (group && typeof group !== 'string') return { index, name, ...JSON.parse(group.content[0]!.text) };
+    let metadata: JsonObject;
+    try {
+      metadata = normalizeMetadata(raw.metadata);
+    } catch (error) {
+      return {
+        index,
+        name,
+        error: 'bad_metadata',
+        message: error instanceof Error ? error.message : String(error),
+      };
+    }
+    try {
+      const claimed = staging.resolveForRead(raw.upload_handle);
+      return {
+        index,
+        name,
+        uploadHandle: raw.upload_handle,
+        binPath: claimed.binPath,
+        claimedPath: staging.claimedPath(raw.upload_handle),
+        caption: typeof caption === 'string' ? caption : null,
+        alt: typeof alt === 'string' ? alt : null,
+        group: typeof group === 'string' ? group : null,
+        metadata,
+      };
+    } catch (error) {
+      return {
+        index,
+        name,
+        error: 'bad_handle',
+        message: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+
+  function resolveGalleryOperation(
+    raw: {
+      op: 'add' | 'remove' | 'rename' | 'update_image' | 'update_gallery' | 'set_expiry';
+      name?: string;
+      new_name?: string;
+      upload_handle?: string;
+      caption?: string | null;
+      alt?: string | null;
+      group?: string | null;
+      metadata?: Record<string, unknown>;
+      title?: string;
+      description?: string | null;
+      ttl_days?: number;
+    },
+    index: number,
+  ): GalleryUpdateOperation | ToolResult {
+    if (raw.op === 'add') {
+      if (raw.name === undefined || raw.upload_handle === undefined) {
+        return fail('bad_request', `operation ${index}: add requires name and upload_handle`);
+      }
+      const resolved = resolveGalleryImage(
+        {
+          name: raw.name,
+          upload_handle: raw.upload_handle,
+          caption: raw.caption,
+          alt: raw.alt,
+          group: raw.group,
+          metadata: raw.metadata,
+        },
+        index,
+      );
+      if (!('uploadHandle' in resolved)) {
+        return fail((resolved.error as ErrorCode) ?? 'bad_request', String(resolved.message ?? 'invalid image'));
+      }
+      return { op: 'add', image: resolved };
+    }
+    if (raw.op === 'remove') {
+      if (raw.name === undefined) return fail('bad_request', `operation ${index}: remove requires name`);
+      const name = normalizeName(raw.name);
+      if (!validateName(name)) return fail('invalid_name', `operation ${index}: invalid image name`);
+      return { op: 'remove', name };
+    }
+    if (raw.op === 'rename') {
+      if (raw.name === undefined || raw.new_name === undefined) {
+        return fail('bad_request', `operation ${index}: rename requires name and new_name`);
+      }
+      const name = normalizeName(raw.name);
+      const newName = normalizeName(raw.new_name);
+      if (!validateName(name) || !validateName(newName)) {
+        return fail('invalid_name', `operation ${index}: invalid image name`);
+      }
+      const ext = extOf(newName);
+      if (!GALLERY_IMAGE_EXTS.has(ext) || !isAllowed(ext, config)) {
+        return fail('invalid_image', `operation ${index}: gallery image extension is not allowed: .${ext}`);
+      }
+      return { op: 'rename', name, newName };
+    }
+    if (raw.op === 'update_image') {
+      if (raw.name === undefined) return fail('bad_request', `operation ${index}: update_image requires name`);
+      const name = normalizeName(raw.name);
+      if (!validateName(name)) return fail('invalid_name', `operation ${index}: invalid image name`);
+      const caption = raw.caption === undefined ? undefined : nullableField(raw.caption, 'caption', 1_000);
+      if (caption && typeof caption !== 'string') return caption;
+      const alt = raw.alt === undefined ? undefined : nullableField(raw.alt, 'alt', 1_000);
+      if (alt && typeof alt !== 'string') return alt;
+      const group = raw.group === undefined ? undefined : nullableField(raw.group, 'group', 100);
+      if (group && typeof group !== 'string') return group;
+      let metadata: JsonObject | undefined;
+      try {
+        metadata = raw.metadata === undefined ? undefined : normalizeMetadata(raw.metadata);
+      } catch (error) {
+        return metadataFailure(error);
+      }
+      if (caption === undefined && alt === undefined && group === undefined && metadata === undefined) {
+        return fail('bad_request', `operation ${index}: update_image has no changes`);
+      }
+      return {
+        op: 'update_image',
+        name,
+        caption: typeof caption === 'string' ? caption : caption === null ? null : undefined,
+        alt: typeof alt === 'string' ? alt : alt === null ? null : undefined,
+        group: typeof group === 'string' ? group : group === null ? null : undefined,
+        metadata,
+      };
+    }
+    if (raw.op === 'update_gallery') {
+      const title = raw.title === undefined ? undefined : boundedText(raw.title, 'title', 1, 200);
+      if (title !== undefined && typeof title !== 'string') return title;
+      const description = raw.description === undefined
+        ? undefined
+        : boundedOptionalText(raw.description ?? '', 'description', 2_000);
+      if (description !== undefined && typeof description !== 'string') return description;
+      let metadata: JsonObject | undefined;
+      try {
+        metadata = raw.metadata === undefined ? undefined : normalizeMetadata(raw.metadata);
+      } catch (error) {
+        return metadataFailure(error);
+      }
+      if (title === undefined && description === undefined && metadata === undefined) {
+        return fail('bad_request', `operation ${index}: update_gallery has no changes`);
+      }
+      return { op: 'update_gallery', title, description, metadata };
+    }
+    const ttl = resolveTtl(raw.ttl_days);
+    if (typeof ttl !== 'number') return ttl;
+    return { op: 'set_expiry', ttlDays: ttl };
+  }
+
+  function fromGalleryError(error: unknown, extras?: Record<string, unknown>): ToolResult {
+    if (error instanceof GalleryError) return fail(error.code, error.message, extras);
+    return fail('internal', error instanceof Error ? error.message : String(error), extras);
+  }
 
   // repoDir + now are threaded through McpDeps for future use (the store owns
   // bundle extraction and paths, so P3 did not need them here).

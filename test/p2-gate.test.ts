@@ -2,7 +2,7 @@
 // /mcp and /upload have live Node sockets. Covers: streamed 60 MB
 // upload ⇒ sha256 match after claim; > cap upload ⇒ 413 + no staging file
 // left; handle purge after an injected-clock advance. Plus MCP tool coverage
-// backing the shell gate (initialize, 5 tools, invalid_ttl, conflict,
+// backing the shell gate (initialize, tool list, invalid_ttl, conflict,
 // bad_handle) so the guarantees are re-checkable without the bash script.
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -126,6 +126,17 @@ async function call(base: string, name: string, args: unknown): Promise<any> {
   return text ? JSON.parse(text) : json;
 }
 
+/** Upload raw bytes ⇒ handle. */
+async function upload(base: string, buf: Buffer): Promise<string> {
+  const up = await fetch(`${base}/upload`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${TOKEN}` },
+    body: buf,
+  });
+  const { handle } = (await up.json()) as { handle: string };
+  return handle;
+}
+
 describe('P2 gate — MCP endpoint + tools (real serve, port 0)', () => {
   let ctx: Ctx;
   beforeEach(async () => {
@@ -144,7 +155,7 @@ describe('P2 gate — MCP endpoint + tools (real serve, port 0)', () => {
     expect(res.status).toBe(406);
   });
 
-  it('initialize + tools/list returns EXACTLY 5 tools', async () => {
+  it('initialize + tools/list returns the artifact and gallery tool surface', async () => {
     const init = await mcp(ctx.base, {
       jsonrpc: '2.0',
       id: 1,
@@ -157,7 +168,16 @@ describe('P2 gate — MCP endpoint + tools (real serve, port 0)', () => {
     const list = await mcp(ctx.base, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
     const names = (list.json.result.tools as { name: string }[]).map((t) => t.name).sort();
     expect(names).toEqual(
-      ['delete_artifact', 'get_artifact', 'list_artifacts', 'publish_artifact', 'update_expiry'].sort(),
+      [
+        'delete_artifact',
+        'get_artifact',
+        'get_gallery',
+        'list_artifacts',
+        'list_galleries',
+        'manage_gallery',
+        'publish_artifact',
+        'update_expiry',
+      ].sort(),
     );
   });
 
@@ -176,11 +196,12 @@ describe('P2 gate — MCP endpoint + tools (real serve, port 0)', () => {
     }
   });
 
-  it('publish content_text ⇒ url; raw bytes match', async () => {
+  it('publish upload_handle ⇒ url; raw bytes match', async () => {
+    const handle = await upload(ctx.base, Buffer.from('hello world'));
     const pub = await call(ctx.base, 'publish_artifact', {
       project: 'p2',
       name: 'hello.txt',
-      content_text: 'hello world',
+      upload_handle: handle,
       description: 'a greeting',
     });
     expect(pub.url).toBe('http://localhost:8700/p2/hello.txt');
@@ -191,11 +212,12 @@ describe('P2 gate — MCP endpoint + tools (real serve, port 0)', () => {
     expect(raw.headers.get('cache-control')).toBe('no-cache');
   });
 
-  it('.md content_text ⇒ stored kind markdown', async () => {
+  it('.md uploaded bytes ⇒ stored kind markdown', async () => {
+    const handle = await upload(ctx.base, Buffer.from('# hi'));
     const pub = await call(ctx.base, 'publish_artifact', {
       project: 'p2',
       name: 'doc.md',
-      content_text: '# hi',
+      upload_handle: handle,
       description: 'markdown',
     });
     expect(pub.kind).toBe('markdown');
@@ -206,22 +228,22 @@ describe('P2 gate — MCP endpoint + tools (real serve, port 0)', () => {
     expect(r.error).toBe('bad_request');
   });
 
-  it('two content args ⇒ bad_request', async () => {
-    const r = await call(ctx.base, 'publish_artifact', {
-      project: 'p2',
-      name: 'x.txt',
-      content_text: 'a',
-      content_base64: Buffer.from('b').toString('base64'),
-      description: 'd',
-    });
-    expect(r.error).toBe('bad_request');
+  it('only upload_handle is exposed as a publish_artifact content parameter', async () => {
+    const list = await mcp(ctx.base, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
+    const publish = (list.json.result.tools as { name: string; inputSchema: { properties?: Record<string, unknown> } }[]).find(
+      (tool) => tool.name === 'publish_artifact',
+    );
+    expect(publish?.inputSchema.properties).toHaveProperty('upload_handle');
+    expect(publish?.inputSchema.properties).not.toHaveProperty('content_text');
+    expect(publish?.inputSchema.properties).not.toHaveProperty('content_base64');
   });
 
   it('ttl_days 40 ⇒ invalid_ttl (proves handler validation)', async () => {
+    const handle = await upload(ctx.base, Buffer.from('x'));
     const r = await call(ctx.base, 'publish_artifact', {
       project: 'p2',
       name: 'ttl.txt',
-      content_text: 'x',
+      upload_handle: handle,
       description: 'd',
       ttl_days: 40,
     });
@@ -229,51 +251,48 @@ describe('P2 gate — MCP endpoint + tools (real serve, port 0)', () => {
   });
 
   it('extensionless name ⇒ forbidden_extension', async () => {
+    const handle = await upload(ctx.base, Buffer.from('x'));
     const r = await call(ctx.base, 'publish_artifact', {
       project: 'p2',
       name: 'noext',
-      content_text: 'x',
+      upload_handle: handle,
       description: 'd',
     });
     expect(r.error).toBe('forbidden_extension');
   });
 
   it('reserved project name ⇒ reserved_name', async () => {
+    const handle = await upload(ctx.base, Buffer.from('x'));
     const r = await call(ctx.base, 'publish_artifact', {
       project: 'mcp',
       name: 'x.txt',
-      content_text: 'x',
+      upload_handle: handle,
       description: 'd',
     });
     expect(r.error).toBe('reserved_name');
   });
 
-  it('kind:bundle ⇒ not_a_zip (P3 replaced the P2 stub)', async () => {
+  it('kind:bundle without upload_handle ⇒ bad_request', async () => {
     const r = await call(ctx.base, 'publish_artifact', {
       project: 'p2',
       name: 'site',
-      content_base64: Buffer.from('PK').toString('base64'),
       description: 'd',
       kind: 'bundle',
     });
-    // Buffer.from('PK') is only 2 bytes, so isZipMagic's `length >= 4` gate
-    // fails and the magic check returns not_a_zip BEFORE yauzl is ever invoked
-    //. The P2 'bundles not yet supported' stub is gone; full bundle
-    // behavior is covered by the P3 gate.
-    expect(r.error).toBe('not_a_zip');
+    expect(r.error).toBe('bad_request');
   });
 
   it('conflict carries existing metadata; overwrite:true succeeds', async () => {
     await call(ctx.base, 'publish_artifact', {
       project: 'p2',
       name: 'dup.txt',
-      content_text: 'one',
+      upload_handle: await upload(ctx.base, Buffer.from('one')),
       description: 'first',
     });
     const conflict = await call(ctx.base, 'publish_artifact', {
       project: 'p2',
       name: 'dup.txt',
-      content_text: 'two',
+      upload_handle: await upload(ctx.base, Buffer.from('two')),
       description: 'second',
     });
     expect(conflict.error).toBe('conflict');
@@ -282,7 +301,7 @@ describe('P2 gate — MCP endpoint + tools (real serve, port 0)', () => {
     const over = await call(ctx.base, 'publish_artifact', {
       project: 'p2',
       name: 'dup.txt',
-      content_text: 'two',
+      upload_handle: await upload(ctx.base, Buffer.from('two')),
       description: 'second',
       overwrite: true,
     });
@@ -295,7 +314,7 @@ describe('P2 gate — MCP endpoint + tools (real serve, port 0)', () => {
     await call(ctx.base, 'publish_artifact', {
       project: 'p2',
       name: 'g.txt',
-      content_text: 'g',
+      upload_handle: await upload(ctx.base, Buffer.from('g')),
       description: 'gettable',
     });
     const got = await call(ctx.base, 'get_artifact', { project: 'p2', name: 'g.txt' });
@@ -310,7 +329,7 @@ describe('P2 gate — MCP endpoint + tools (real serve, port 0)', () => {
     await call(ctx.base, 'publish_artifact', {
       project: 'p2',
       name: 'u.txt',
-      content_text: 'u',
+      upload_handle: await upload(ctx.base, Buffer.from('u')),
       description: 'd',
     });
     const r = await call(ctx.base, 'update_expiry', { project: 'p2', name: 'u.txt' });
@@ -321,7 +340,7 @@ describe('P2 gate — MCP endpoint + tools (real serve, port 0)', () => {
     await call(ctx.base, 'publish_artifact', {
       project: 'p2',
       name: 'd.txt',
-      content_text: 'd',
+      upload_handle: await upload(ctx.base, Buffer.from('d')),
       description: 'd',
     });
     const del = await call(ctx.base, 'delete_artifact', { project: 'p2', name: 'd.txt' });

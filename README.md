@@ -4,9 +4,10 @@ A single Node 24 / TypeScript service that stores files behind stable URLs and
 hands agents a shareable link. One process serves three surfaces:
 
 - an **unauthenticated web layer** — dashboard at `/`, artifacts at
-  `/{project}/{name}`, raw bytes via `?raw=1`;
+  `/{project}/{name}`, galleries at `/{project}/gallery/{name}`, raw bytes via
+  `?raw=1`;
 - a **bearer-authenticated MCP endpoint** at `POST /mcp` (streamable HTTP,
-  stateless, five tools);
+  stateless, eight tools);
 - a **bearer-authenticated upload endpoint** at `POST /upload` that streams up
   to 1 GB into staging and returns a claim handle.
 
@@ -71,7 +72,6 @@ validated with zod at boot; an invalid config prints `config error: {path}:
 | `default_ttl_days`      | no       | `7`                       | TTL applied when a publish omits `ttl_days`; must be `<= max_ttl_days`  |
 | `max_ttl_days`          | no       | `30`                      | Upper bound for any `ttl_days` (1..30)                                  |
 | `staging_claim_minutes` | no       | `30`                      | How long an unclaimed upload handle survives before purge               |
-| `max_inline_mb`         | no       | `50`                      | Decoded cap for `content_base64`                                        |
 | `max_upload_mb`         | no       | `1024`                    | Cap for `POST /upload` streamed bytes                                   |
 | `allowed_extensions`    | no       | the 24-item list below    | Whitelist of file extensions; **replaces** the default (does not merge) |
 | `git.remote`            | no       | `""` (push disabled)      | Backup remote URL (`file://`, `ssh://`, or scp-style); empty ⇒ no push  |
@@ -127,27 +127,7 @@ curl -s -X POST http://localhost:8700/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
 ```
 
-Publish a markdown doc inline and get its URL:
-
-```bash
-curl -s -X POST http://localhost:8700/mcp \
-  -H "Accept: application/json, text/event-stream" \
-  -H "Content-Type: application/json" \
-  -H "Authorization: Bearer $TOKEN" \
-  -d '{
-    "jsonrpc":"2.0","id":2,"method":"tools/call",
-    "params":{
-      "name":"publish_artifact",
-      "arguments":{
-        "project":"demo","name":"hello.md",
-        "content_text":"# Hello\n\nFrom the artifacts host.",
-        "description":"a hello doc"
-      }
-    }
-  }'
-```
-
-Upload a large file, then publish it by handle:
+Upload a file, then publish it by handle:
 
 ```bash
 # 1. Stream the raw bytes; capture the handle.
@@ -165,18 +145,52 @@ curl -s -X POST http://localhost:8700/mcp \
 
 ## MCP tools
 
-| Tool               | Purpose                                             |
-| ------------------ | --------------------------------------------------- |
-| `publish_artifact` | Publish/overwrite an artifact; returns `{url, ...}` |
-| `get_artifact`     | Metadata + `url` for one artifact                   |
-| `list_artifacts`   | List live artifacts, filter by `project` or `agent` |
-| `update_expiry`    | Reset expiry to now + `ttl_days` (max 30)           |
-| `delete_artifact`  | Delete now (history remains in the backup git repo) |
+| Tool               | Purpose                                                             |
+| ------------------ | ------------------------------------------------------------------- |
+| `publish_artifact` | Publish/overwrite an artifact; returns `{url, ...}`                 |
+| `get_artifact`     | Metadata + `url` for one artifact                                   |
+| `list_artifacts`   | List live artifacts, filter by `project` or `agent`                 |
+| `update_expiry`    | Reset artifact expiry to now + `ttl_days` (max 30)                  |
+| `delete_artifact`  | Delete an independent artifact now                                  |
+| `manage_gallery`   | Create, atomically update, or delete a gallery                      |
+| `get_gallery`      | Gallery metadata, image metadata, direct URLs, and ZIP URL          |
+| `list_galleries`   | List live galleries, filter by `project` or creating/updating agent |
 
-`publish_artifact` takes exactly one content argument — `content_text` (≤ 10 MB
-text), `content_base64` (≤ 50 MB decoded), or `upload_handle` (from `POST
-/upload`, ≤ 1 GB). `description` is required on first publish. `kind: "bundle"`
-unpacks a zip into a static site served at the artifact URL.
+`publish_artifact` takes `upload_handle` (from `POST /upload`, ≤ 1 GB) as its
+only content argument. File bytes are not accepted directly in MCP calls.
+`description` is required on first publish. `kind: "bundle"` unpacks an uploaded
+zip into a static site served at the artifact URL.
+
+## Galleries
+
+A gallery is a titled, metadata-bearing collection at
+`/{project}/gallery/{name}`. Its images are normal Agora artifacts at
+`/{project}/{filename}`, so each image keeps a stable direct URL and the normal
+image viewer. The gallery owns those artifacts: all images share its TTL, and
+artifact overwrite/delete/expiry tools refuse to mutate gallery-owned images.
+Use `manage_gallery` instead.
+
+Create flow:
+
+1. Upload every image through `POST /upload` and collect the handles.
+2. Call `manage_gallery` with `action: "create"`, a title, and an `images`
+   array. Each image accepts `name`, `upload_handle`, optional `caption`, `alt`,
+   `group`, and arbitrary JSON `metadata`.
+3. Agora publishes every valid image and returns per-image errors for rejected
+   inputs. At least one image must succeed. Filenames are unique across the
+   project because they occupy normal artifact URLs.
+
+Gallery updates use `action: "update"` with one atomic `operations` array. The
+supported operations are `add`, `remove`, `rename`, `update_image`,
+`update_gallery`, and `set_expiry`. If any operation fails, none commit and new
+upload handles remain claimable. `action: "delete"` removes the gallery and all
+owned images in one git commit.
+
+The gallery page groups images alphabetically (ungrouped last), sorts filenames
+inside each group, offers uniform and masonry layouts, and opens images in a
+keyboard/swipe/zoom lightbox. Visitors can copy links, download originals, or
+stream a ZIP containing grouped images plus `gallery.json`. PNG, JPEG, GIF,
+WebP, and SVG are supported; SVG is conservatively sanitized before storage.
 
 ## Health check
 

@@ -3,9 +3,10 @@
 // commit-failure rollback, and startup recovery (step 2).
 
 import { existsSync, mkdirSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
+import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { simpleGit, type SimpleGit } from 'simple-git';
+import { parseGalleryMeta } from './gallery.js';
 
 export interface GitOpsOptions {
   /** Working-tree repo directory ({data_dir}/artifacts in prod). */
@@ -167,32 +168,100 @@ export class GitOps {
    * marks a publish that reached its final write — commit it forward; dirty
    * artifact files under a clean-in-HEAD (or absent) sidecar mark an
    * interrupted first-publish or overwrite — roll them back.
+   *
+   * Gallery mutations span multiple artifact sidecars. Their gallery sidecar
+   * is the transaction completion marker: artifact changes owned by a gallery
+   * commit forward only when that gallery sidecar is also dirty. Otherwise a
+   * crash occurred before the final write and every related path rolls back.
    */
   async recover(): Promise<void> {
     return this.withMutex(async () => {
       const status = await this.git.status();
       const dirty = status.files;
 
-      const isSidecar = (p: string) => p.startsWith('.index/') && p.endsWith('.json');
+      const isArtifactSidecar = (p: string) => p.startsWith('.index/') && p.endsWith('.json');
+      const isGallerySidecar = (p: string) => p.startsWith('.galleries/') && p.endsWith('.json');
       // `.index/{project}/{name}.json` → `{project}/{name}` (= the artifact path)
       const artifactOfSidecar = (p: string) => p.slice('.index/'.length, -'.json'.length);
+      // `.galleries/{project}/{name}.json` → `{project}/{name}` (= gallery key)
+      const galleryOfSidecar = (p: string) => p.slice('.galleries/'.length, -'.json'.length);
       // any repo path → its owning artifact path `{project}/{name}`
       const artifactOfFile = (p: string) => {
         const segs = p.split('/');
         return segs.length >= 2 ? `${segs[0]}/${segs[1]}` : p;
       };
 
-      const dirtySidecarArtifacts = new Set(
-        dirty.filter((f) => isSidecar(f.path)).map((f) => artifactOfSidecar(f.path)),
-      );
+      const dirtyGalleryKeys = new Set<string>();
+      const validDirtyGallerySidecars = new Set<string>();
+      for (const sidecar of dirty.filter((f) => isGallerySidecar(f.path))) {
+        const key = galleryOfSidecar(sidecar.path);
+        try {
+          const abs = join(this.repoDir, sidecar.path);
+          const raw = existsSync(abs)
+            ? await readFile(abs, 'utf8')
+            : await this.git.raw(['show', `HEAD:${sidecar.path}`]);
+          const parsed = parseGalleryMeta(JSON.parse(raw));
+          if (parsed === null || `${parsed.project}/${parsed.name}` !== key) {
+            continue;
+          }
+          validDirtyGallerySidecars.add(sidecar.path);
+          dirtyGalleryKeys.add(key);
+        } catch {
+          // A truncated or otherwise invalid marker means the transaction did
+          // not complete. Its gallery-owned artifact changes must roll back.
+        }
+      }
+      const dirtyArtifactSidecars = dirty.filter((f) => isArtifactSidecar(f.path));
+      const galleryOwnerByArtifact = new Map<string, string | null | undefined>();
+
+      for (const sidecar of dirtyArtifactSidecars) {
+        const artifact = artifactOfSidecar(sidecar.path);
+        let raw: string;
+        try {
+          const abs = join(this.repoDir, sidecar.path);
+          raw = existsSync(abs)
+            ? await readFile(abs, 'utf8')
+            : await this.git.raw(['show', `HEAD:${sidecar.path}`]);
+          const parsed = JSON.parse(raw) as {
+            gallery?: { project?: unknown; name?: unknown };
+          };
+          const owner = parsed.gallery;
+          galleryOwnerByArtifact.set(
+            artifact,
+            typeof owner?.project === 'string' && typeof owner.name === 'string'
+              ? `${owner.project}/${owner.name}`
+              : null,
+          );
+        } catch {
+          // An unreadable artifact sidecar is never safe to commit forward.
+          galleryOwnerByArtifact.set(artifact, undefined);
+        }
+      }
+
+      const shouldCommitArtifact = (artifact: string): boolean => {
+        if (!galleryOwnerByArtifact.has(artifact)) return false;
+        const owner = galleryOwnerByArtifact.get(artifact);
+        if (owner === undefined) return false;
+        return owner === null || dirtyGalleryKeys.has(owner);
+      };
 
       const toStage: string[] = [];
       const toRollback: string[] = [];
+      const stageIfNeeded = (file: (typeof dirty)[number]): void => {
+        // A path changed only in the index (not the working tree) is already
+        // staged. Re-adding a staged deletion by its now-missing path makes git
+        // reject the pathspec, so only add paths with an unstaged component.
+        if (file.working_dir !== ' ') toStage.push(file.path);
+      };
       for (const f of dirty) {
-        if (isSidecar(f.path)) {
-          toStage.push(f.path);
-        } else if (dirtySidecarArtifacts.has(artifactOfFile(f.path))) {
-          toStage.push(f.path);
+        if (isGallerySidecar(f.path)) {
+          if (validDirtyGallerySidecars.has(f.path)) stageIfNeeded(f);
+          else toRollback.push(f.path);
+        } else if (isArtifactSidecar(f.path)) {
+          if (shouldCommitArtifact(artifactOfSidecar(f.path))) stageIfNeeded(f);
+          else toRollback.push(f.path);
+        } else if (shouldCommitArtifact(artifactOfFile(f.path))) {
+          stageIfNeeded(f);
         } else {
           toRollback.push(f.path);
         }

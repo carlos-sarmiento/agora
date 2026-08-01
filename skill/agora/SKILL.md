@@ -1,6 +1,6 @@
 ---
-name: agora
 description: Publish a file, doc, image, or static site to the Agora host and get back a shareable URL to hand to the human. Use whenever you produce or are handed content the human will want to open, read, or link — a rendered markdown doc, a report, a diagram, a screenshot, a data file, or a folder of HTML. Triggers on "publish this", "share this", "give me a link to…", "put this somewhere I can open it", "host this", "read this doc" moments, or any time you'd otherwise paste a wall of content the human would rather click.
+name: agora
 ---
 
 # agora
@@ -8,7 +8,7 @@ description: Publish a file, doc, image, or static site to the Agora host and ge
 The Agora host stores files behind stable URLs. Markdown is rendered (Shiki
 highlighting, TOC, callouts, mermaid); images/video/audio get viewers; a zip can
 be unpacked into a browsable static site. You talk to it over MCP (five tools)
-plus one raw HTTP upload endpoint for big files. Everything is bearer-token
+plus one raw HTTP upload endpoint for files. Everything is bearer-token
 authenticated; viewing is unauthenticated on the LAN.
 
 **The output that matters is the URL.** After publishing, report the returned
@@ -40,26 +40,14 @@ If it's a one-line answer, just answer. Publish when there's an artifact.
 
 `publish_artifact` takes `project` and `name` (the URL is
 `{base_url}/{project}/{name}`, both lowercased), a required `description` on
-first publish, and exactly one content argument (below).
+first publish, and an `upload_handle` from the upload endpoint.
 
-## The three content modes — pick by size and origin
+## Upload flow
 
-Provide **exactly one** of these. Sending zero or more than one is a
-`bad_request`.
+All artifact bytes go through `/upload`. `publish_artifact` accepts no inline
+content fields.
 
-| Mode             | Use when                                      | Limit             |
-| ---------------- | --------------------------------------------- | ----------------- |
-| `content_text`   | The content is text you already have in hand  | 10 MB (UTF-8)     |
-| `content_base64` | Small binary (an image, a small pdf) in hand  | 50 MB **decoded** |
-| `upload_handle`  | Anything large, or bytes on disk you'd stream | 1 GB              |
-
-**`content_text`** — the default for markdown, code, JSON, CSV, plain text.
-Pass the raw string.
-
-**`content_base64`** — for binary content you already hold: base64-encode it
-and pass the string. Keep it under 50 MB decoded; above that, upload.
-
-**`upload_handle`** — for large or on-disk files. Two steps:
+**`upload_handle`** — the only content argument. Two steps:
 
 1. `POST {base_url}/upload` with the raw bytes as the request body and your
    bearer token. The response is `{"handle": "...", "size_bytes": N,

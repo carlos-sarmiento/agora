@@ -10,6 +10,7 @@ ACCEPT='application/json, text/event-stream'
 TOKEN='gate-token-0123456789abcd'
 BASE='http://127.0.0.1:8713'
 MCP="$BASE/mcp"
+UPLOAD="$BASE/upload"
 
 WORK="$(mktemp -d)"
 CONFIG="$WORK/config.yaml"
@@ -59,14 +60,25 @@ call() {
   | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);process.stdout.write(j.result?.content?.[0]?.text ?? "")})'
 }
 
-echo "== 1. publish kitchen-sink.md =="
-SINK_B64="$(node -e 'process.stdout.write(require("fs").readFileSync("test/fixtures/md/kitchen-sink.md").toString("base64"))')"
-PUB="$(call publish_artifact "{\"project\":\"gate\",\"name\":\"kitchen-sink.md\",\"content_base64\":\"$SINK_B64\",\"description\":\"kitchen sink\"}")"
+echo "== 1. upload and publish kitchen-sink.md =="
+HANDLE="$(curl -s -X POST "$UPLOAD" \
+  -H "Authorization: Bearer $TOKEN" \
+  --data-binary @test/fixtures/md/kitchen-sink.md \
+  | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).handle ?? ""))')"
+[ -n "$HANDLE" ] || fail "upload returned no handle"
+PUB="$(call publish_artifact "{\"project\":\"gate\",\"name\":\"kitchen-sink.md\",\"upload_handle\":\"$HANDLE\",\"description\":\"kitchen sink\"}")"
 echo "$PUB" | grep -q '"url"' || fail "kitchen-sink publish failed: $PUB"
 pass "kitchen-sink published"
 
-echo "== 2. publish a plain doc (no mermaid) =="
-PLAIN="$(call publish_artifact '{"project":"gate","name":"plain.md","content_text":"# One\n\n## Two\n\n### Three\n\nNo diagram.","description":"plain"}')"
+echo "== 2. upload and publish a plain doc (no mermaid) =="
+PLAIN_FILE="$WORK/plain.md"
+printf '# One\n\n## Two\n\n### Three\n\nNo diagram.' >"$PLAIN_FILE"
+PLAIN_HANDLE="$(curl -s -X POST "$UPLOAD" \
+  -H "Authorization: Bearer $TOKEN" \
+  --data-binary @"$PLAIN_FILE" \
+  | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).handle ?? ""))')"
+[ -n "$PLAIN_HANDLE" ] || fail "plain upload returned no handle"
+PLAIN="$(call publish_artifact "{\"project\":\"gate\",\"name\":\"plain.md\",\"upload_handle\":\"$PLAIN_HANDLE\",\"description\":\"plain\"}")"
 echo "$PLAIN" | grep -q '"url"' || fail "plain publish failed: $PLAIN"
 pass "plain doc published"
 

@@ -17,6 +17,17 @@ export interface GitOrigin {
   dirty: boolean;
 }
 
+/** A gallery owns normal Agora artifacts while exposing them as a collection. */
+export interface GalleryOwner {
+  project: string;
+  name: string;
+}
+
+export type JsonValue = string | number | boolean | null | JsonValue[] | JsonObject;
+export interface JsonObject {
+  [key: string]: JsonValue;
+}
+
 /**
  * Artifact metadata sidecar (exact schema). Persisted pretty-printed
  * (2-space JSON) at `{repo}/.index/{project}/{name}.json`. `schema` is always 1.
@@ -39,6 +50,32 @@ export interface ArtifactMeta {
   updated_at: string;
   expires_at: string;
   git_origin: GitOrigin | null;
+  /** Present only for artifacts whose lifecycle is controlled by a gallery. */
+  gallery?: GalleryOwner;
+}
+
+export interface GalleryImage {
+  name: string;
+  caption: string | null;
+  alt: string | null;
+  group: string | null;
+  metadata: JsonObject;
+}
+
+/** Persisted at `.galleries/{project}/{name}.json`. */
+export interface GalleryMeta {
+  schema: 1;
+  project: string;
+  name: string;
+  title: string;
+  description: string;
+  metadata: JsonObject;
+  images: GalleryImage[];
+  created_by: string;
+  updated_by: string;
+  created_at: string;
+  updated_at: string;
+  expires_at: string;
 }
 
 /**
