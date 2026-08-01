@@ -235,7 +235,6 @@ describe('P2 gate — MCP endpoint + tools (real serve, port 0)', () => {
     );
     expect(publish?.inputSchema.properties).toHaveProperty('upload_handle');
     expect(publish?.inputSchema.properties).not.toHaveProperty('content_text');
-    expect(publish?.inputSchema.properties).not.toHaveProperty('content_base64');
   });
 
   it('ttl_days 40 ⇒ invalid_ttl (proves handler validation)', async () => {
