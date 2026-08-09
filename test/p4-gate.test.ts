@@ -327,7 +327,7 @@ describe('P4 gate — media viewers', () => {
 });
 
 describe('P4 gate — dashboard', () => {
-  it('row shows description + expiry badge; updated_at desc order', async () => {
+  it('row shows description + permanent badge by default; updated_at desc order', async () => {
     const ctx = await boot();
     try {
       await publishText(ctx, 'first.md', '# First', { description: 'the first doc' });
@@ -336,7 +336,8 @@ describe('P4 gate — dashboard', () => {
       expect(status).toBe(200);
       expect(body).toContain('the first doc');
       expect(body).toContain('the second doc');
-      expect(body).toContain('class="pill'); // expiry badge pill
+      expect(body).toContain('class="pill');
+      expect(body).toContain('Permanent');
       // second.md was published last ⇒ appears before first.md (updated_at desc).
       expect(body.indexOf('second.md')).toBeLessThan(body.indexOf('first.md'));
     } finally {

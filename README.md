@@ -15,8 +15,9 @@ Artifacts live as files in a git working tree (`{data_dir}/artifacts`, with JSON
 metadata sidecars under `.index/`); every mutation is a serialized commit,
 pushed asynchronously to an optional git remote. Markdown is rendered at publish
 time (markdown-it + Shiki dual themes, TOC, callouts, mermaid). An in-process
-sweeper expires artifacts every 10 minutes. Configuration is one plaintext YAML
-file.
+sweeper purges abandoned staging uploads every 10 minutes and, only when
+explicitly enabled, expires published content. Configuration is one plaintext
+YAML file.
 
 Intended exposure is a trusted LAN / Tailscale network: viewing is
 unauthenticated; only publishing requires a token.
@@ -64,20 +65,21 @@ One YAML file at `$AGORA_CONFIG` (default `/data/config/agora.yaml`),
 validated with zod at boot; an invalid config prints `config error: {path}:
 {issue}` to stderr and exits 1. `config.example.yaml` ships these defaults.
 
-| Key                     | Required | Default                   | Meaning                                                                 |
-| ----------------------- | -------- | ------------------------- | ----------------------------------------------------------------------- |
-| `base_url`              | yes      | —                         | Public base URL; a trailing slash is stripped. Forms every artifact URL |
-| `port`                  | no       | `8700`                    | Listen port                                                             |
-| `data_dir`              | no       | `/data`                   | Root for `artifacts/` (repo), `cache/`, `staging/`                      |
-| `default_ttl_days`      | no       | `7`                       | TTL applied when a publish omits `ttl_days`; must be `<= max_ttl_days`  |
-| `max_ttl_days`          | no       | `30`                      | Upper bound for any `ttl_days` (1..30)                                  |
-| `staging_claim_minutes` | no       | `30`                      | How long an unclaimed upload handle survives before purge               |
-| `max_upload_mb`         | no       | `1024`                    | Cap for `POST /upload` streamed bytes                                   |
-| `allowed_extensions`    | no       | the 24-item list below    | Whitelist of file extensions; **replaces** the default (does not merge) |
-| `git.remote`            | no       | `""` (push disabled)      | Backup remote URL (`file://`, `ssh://`, or scp-style); empty ⇒ no push  |
-| `git.branch`            | no       | `master`                  | Branch used everywhere (init, push, rev-list)                           |
-| `git.ssh_key_path`      | no       | `/data/config/deploy_key` | SSH key for pushing to `git.remote`                                     |
-| `agents`                | yes      | —                         | ≥ 1 agent; each `{name, token}`, token ≥ 16 chars. `name` = identity    |
+| Key                          | Required | Default                   | Meaning                                                                 |
+| ---------------------------- | -------- | ------------------------- | ----------------------------------------------------------------------- |
+| `base_url`                   | yes      | —                         | Public base URL; a trailing slash is stripped. Forms every artifact URL |
+| `port`                       | no       | `8700`                    | Listen port                                                             |
+| `data_dir`                   | no       | `/data`                   | Root for `artifacts/` (repo), `cache/`, `staging/`                      |
+| `content_expiration_enabled` | no       | `false`                   | Opt in to TTL enforcement and automatic deletion of published content   |
+| `default_ttl_days`           | no       | `7`                       | TTL used when expiration is enabled and a publish omits `ttl_days`      |
+| `max_ttl_days`               | no       | `30`                      | Upper bound for `ttl_days` when expiration is enabled (1..30)           |
+| `staging_claim_minutes`      | no       | `30`                      | How long an unclaimed upload handle survives before purge               |
+| `max_upload_mb`              | no       | `1024`                    | Cap for `POST /upload` streamed bytes                                   |
+| `allowed_extensions`         | no       | the 24-item list below    | Whitelist of file extensions; **replaces** the default (does not merge) |
+| `git.remote`                 | no       | `""` (push disabled)      | Backup remote URL (`file://`, `ssh://`, or scp-style); empty ⇒ no push  |
+| `git.branch`                 | no       | `master`                  | Branch used everywhere (init, push, rev-list)                           |
+| `git.ssh_key_path`           | no       | `/data/config/deploy_key` | SSH key for pushing to `git.remote`                                     |
+| `agents`                     | yes      | —                         | ≥ 1 agent; each `{name, token}`, token ≥ 16 chars. `name` = identity    |
 
 Default `allowed_extensions`: `md txt html css js json csv png jpg jpeg gif webp
 svg mp4 webm mp3 wav pdf zip ico woff woff2`.
@@ -150,7 +152,7 @@ curl -s -X POST http://localhost:8700/mcp \
 | `publish_artifact` | Publish/overwrite an artifact; returns `{url, ...}`                 |
 | `get_artifact`     | Metadata + `url` for one artifact                                   |
 | `list_artifacts`   | List live artifacts, filter by `project` or `agent`                 |
-| `update_expiry`    | Reset artifact expiry to now + `ttl_days` (max 30)                  |
+| `update_expiry`    | Reset stored expiry to now + `ttl_days`; enforced only when enabled |
 | `delete_artifact`  | Delete an independent artifact now                                  |
 | `manage_gallery`   | Create, atomically update, or delete a gallery                      |
 | `get_gallery`      | Gallery metadata, image metadata, direct URLs, and ZIP URL          |

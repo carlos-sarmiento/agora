@@ -13,13 +13,14 @@ export interface CodePageOptions {
   /** Raw source, embedded for the Copy button. */
   rawSource: string;
   now: number;
+  contentExpirationEnabled: boolean;
 }
 
 /** Code viewer: highlighted <pre> + Copy + Download. */
 export function codePage(opts: CodePageOptions): string {
-  const { meta, highlightedHtml, rawSource, now } = opts;
+  const { meta, highlightedHtml, rawSource, now, contentExpirationEnabled } = opts;
   const headerRight =
-    metaBadges(meta, now) +
+    metaBadges(meta, now, contentExpirationEnabled) +
     `<div class="btns">` +
     `<button type="button" data-copy-code>Copy</button>` +
     `<a class="btn" href="/${esc(meta.project)}/${esc(meta.name)}?raw=1" download="${esc(meta.name)}">Download</a>` +

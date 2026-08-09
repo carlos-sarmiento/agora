@@ -11,15 +11,24 @@ function rawUrl(meta: ArtifactMeta): string {
   return `/${esc(meta.project)}/${esc(meta.name)}?raw=1`;
 }
 
-function headerRight(meta: ArtifactMeta, now: number): string {
+function headerRight(
+  meta: ArtifactMeta,
+  now: number,
+  contentExpirationEnabled: boolean,
+): string {
   return (
-    metaBadges(meta, now) +
+    metaBadges(meta, now, contentExpirationEnabled) +
     `<div class="btns"><a class="btn" href="${rawUrl(meta)}" download="${esc(meta.name)}">Download</a></div>`
   );
 }
 
 /** Image / video / audio viewer. `kind` selects the media element. */
-export function mediaPage(meta: ArtifactMeta, kind: MediaKind, now: number): string {
+export function mediaPage(
+  meta: ArtifactMeta,
+  kind: MediaKind,
+  now: number,
+  contentExpirationEnabled: boolean,
+): string {
   const url = rawUrl(meta);
   let element: string;
   if (kind === 'image') {
@@ -38,7 +47,7 @@ ${element}
   return layout({
     title: `${meta.project}/${meta.name}`,
     headerTitle: `${esc(meta.project)}/${esc(meta.name)}`,
-    headerRight: headerRight(meta, now),
+    headerRight: headerRight(meta, now, contentExpirationEnabled),
     body,
   });
 }

@@ -85,7 +85,12 @@ export function registerWebRoutes(app: Hono<AppEnv>, deps: WebDeps): void {
   // no-cache (badges + expiry change).
   app.get('/', (c) => {
     c.header('Cache-Control', 'no-cache');
-    return c.html(dashboardPage(store.list(), store.listGalleries(), now()));
+    return c.html(dashboardPage(
+      store.list(),
+      store.listGalleries(),
+      now(),
+      store.contentExpirationEnabled,
+    ));
   });
 
   // healthz: no auth, exactly these keys. `unpushed_commits` is null when
@@ -159,7 +164,7 @@ export function registerWebRoutes(app: Hono<AppEnv>, deps: WebDeps): void {
       }
     }
     c.header('Cache-Control', 'no-cache');
-    return c.html(galleryPage(gallery, store, now()));
+    return c.html(galleryPage(gallery, store, now(), store.contentExpirationEnabled));
   });
 
   // A bare `/{project}` (no name segment) ⇒ D38 404 page — no project listings
@@ -317,9 +322,15 @@ async function serveViewer(
   }
 
   // image / video / audio viewers.
-  if (IMAGE_EXTS.has(ext)) return c.html(mediaPage(meta, 'image', now));
-  if (VIDEO_EXTS.has(ext)) return c.html(mediaPage(meta, 'video', now));
-  if (AUDIO_EXTS.has(ext)) return c.html(mediaPage(meta, 'audio', now));
+  if (IMAGE_EXTS.has(ext)) {
+    return c.html(mediaPage(meta, 'image', now, store.contentExpirationEnabled));
+  }
+  if (VIDEO_EXTS.has(ext)) {
+    return c.html(mediaPage(meta, 'video', now, store.contentExpirationEnabled));
+  }
+  if (AUDIO_EXTS.has(ext)) {
+    return c.html(mediaPage(meta, 'audio', now, store.contentExpirationEnabled));
+  }
 
   // pdf ⇒ raw bytes inline.
   if (ext === 'pdf') return serveRaw(c, abs, name, 'inline');
@@ -379,7 +390,14 @@ async function renderMarkdownPage(
   } catch {
     return missingBacking(c, project, name);
   }
-  return c.html(markdownPage({ meta, bodyHtml, rawSource, toc, now }));
+  return c.html(markdownPage({
+    meta,
+    bodyHtml,
+    rawSource,
+    toc,
+    now,
+    contentExpirationEnabled: store.contentExpirationEnabled,
+  }));
 }
 
 /**
@@ -412,5 +430,11 @@ async function renderCodePage(
   } catch {
     return missingBacking(c, project, name);
   }
-  return c.html(codePage({ meta, highlightedHtml: html, rawSource, now }));
+  return c.html(codePage({
+    meta,
+    highlightedHtml: html,
+    rawSource,
+    now,
+    contentExpirationEnabled: store.contentExpirationEnabled,
+  }));
 }

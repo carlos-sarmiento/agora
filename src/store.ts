@@ -215,7 +215,7 @@ export interface StoreOptions {
   /** Render cache root ({data_dir}/cache) — written by the renderer, deleted here. */
   cacheDir: string;
   /** Whitelist source for bundle-entry validation. */
-  config: Pick<Config, 'allowed_extensions'>;
+  config: Pick<Config, 'allowed_extensions' | 'content_expiration_enabled'>;
   /**
    * The boot-time renderer (P4). When present, publish writes the render
    * cache after commit (markdown ≤ 10 MB and code-viewable extensions). Optional
@@ -229,7 +229,7 @@ export class Store {
   private readonly gitops: GitOps;
   private readonly repoDir: string;
   private readonly cacheDir: string;
-  private readonly config: Pick<Config, 'allowed_extensions'>;
+  private readonly config: Pick<Config, 'allowed_extensions' | 'content_expiration_enabled'>;
   private readonly renderer?: Renderer;
   private readonly now: () => number;
   /** Keyed `"{project}/{name}"`. */
@@ -256,6 +256,19 @@ export class Store {
     return this.renderer !== undefined;
   }
 
+  /** Whether artifact/gallery TTLs are enforced for reads and sweeps. */
+  get contentExpirationEnabled(): boolean {
+    return this.config.content_expiration_enabled;
+  }
+
+  private artifactIsLive(meta: ArtifactMeta, now = this.now()): boolean {
+    return !this.contentExpirationEnabled || isLive(meta, now);
+  }
+
+  private galleryIsLive(meta: GalleryMeta, now = this.now()): boolean {
+    return !this.contentExpirationEnabled || Date.parse(meta.expires_at) > now;
+  }
+
   private key(project: string, name: string): string {
     return `${project}/${name}`;
   }
@@ -275,7 +288,7 @@ export class Store {
   /** Live-filtered lookup. */
   get(project: string, name: string): ArtifactMeta | undefined {
     const meta = this.index.get(this.key(project, name));
-    if (!meta || !isLive(meta, this.now())) return undefined;
+    if (!meta || !this.artifactIsLive(meta)) return undefined;
     return meta;
   }
 
@@ -283,20 +296,20 @@ export class Store {
   list(): ArtifactMeta[] {
     const t = this.now();
     return [...this.index.values()]
-      .filter((m) => isLive(m, t))
+      .filter((m) => this.artifactIsLive(m, t))
       .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
   }
 
   getGallery(project: string, name: string): GalleryMeta | undefined {
     const meta = this.galleryIndex.get(this.key(project, name));
-    if (!meta || Date.parse(meta.expires_at) <= this.now()) return undefined;
+    if (!meta || !this.galleryIsLive(meta)) return undefined;
     return meta;
   }
 
   listGalleries(): GalleryMeta[] {
     const t = this.now();
     return [...this.galleryIndex.values()]
-      .filter((gallery) => Date.parse(gallery.expires_at) > t)
+      .filter((gallery) => this.galleryIsLive(gallery, t))
       .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
   }
 
@@ -451,7 +464,7 @@ export class Store {
       const t = this.now();
       const key = this.key(input.project, input.name);
       const existing = this.index.get(key);
-      const live = existing !== undefined && isLive(existing, t);
+      const live = existing !== undefined && this.artifactIsLive(existing, t);
 
       if (live && !input.overwrite) {
         throw new ArtifactError('conflict', `${key} already exists`, existing);
@@ -670,7 +683,7 @@ export class Store {
       const key = this.key(input.project, input.name);
       const t = this.now();
       const existingGallery = this.galleryIndex.get(key);
-      if (existingGallery && Date.parse(existingGallery.expires_at) > t) {
+      if (existingGallery && this.galleryIsLive(existingGallery, t)) {
         throw new GalleryError('conflict', `${key} gallery already exists`);
       }
 
@@ -700,7 +713,7 @@ export class Store {
           continue;
         }
         const existingArtifact = this.index.get(this.key(input.project, image.name));
-        if (existingArtifact && isLive(existingArtifact, t)) {
+        if (existingArtifact && this.artifactIsLive(existingArtifact, t)) {
           failures.push({
             index: image.index,
             name: image.name,
@@ -840,7 +853,7 @@ export class Store {
     return this.gitops.withMutex(async () => {
       const key = this.key(input.project, input.name);
       const current = this.galleryIndex.get(key);
-      if (!current || Date.parse(current.expires_at) <= this.now()) {
+      if (!current || !this.galleryIsLive(current)) {
         throw new GalleryError('not_found', `${key} gallery not found`);
       }
       if (input.operations.length === 0) {
@@ -865,7 +878,7 @@ export class Store {
             throw new GalleryError('conflict', `image already exists in gallery: ${image.name}`);
           }
           const existing = this.index.get(this.key(input.project, image.name));
-          if (existing && isLive(existing, this.now())) {
+          if (existing && this.artifactIsLive(existing)) {
             throw new GalleryError('conflict', `${input.project}/${image.name} already exists`);
           }
           nextImages.set(image.name, {
@@ -906,7 +919,7 @@ export class Store {
             throw new GalleryError('conflict', `image already exists in gallery: ${operation.newName}`);
           }
           const existing = this.index.get(this.key(input.project, operation.newName));
-          if (existing && isLive(existing, this.now())) {
+          if (existing && this.artifactIsLive(existing)) {
             throw new GalleryError('conflict', `${input.project}/${operation.newName} already exists`);
           }
           nextImages.delete(operation.name);
@@ -1073,7 +1086,7 @@ export class Store {
     return this.gitops.withMutex(async () => {
       const key = this.key(project, name);
       const gallery = this.galleryIndex.get(key);
-      if (!gallery || Date.parse(gallery.expires_at) <= this.now()) {
+      if (!gallery || !this.galleryIsLive(gallery)) {
         throw new GalleryError('not_found', `${key} gallery not found`);
       }
       const paths = [this.gallerySidecarPath(project, name)];
@@ -1104,7 +1117,7 @@ export class Store {
     return this.gitops.withMutex(async () => {
       const key = this.key(project, name);
       const meta = this.index.get(key);
-      if (!meta || !isLive(meta, this.now())) {
+      if (!meta || !this.artifactIsLive(meta)) {
         throw new ArtifactError('not_found', `${key} not found`);
       }
       if (meta.gallery) {
@@ -1126,7 +1139,7 @@ export class Store {
     return this.gitops.withMutex(async () => {
       const key = this.key(project, name);
       const meta = this.index.get(key);
-      if (!meta || !isLive(meta, this.now())) {
+      if (!meta || !this.artifactIsLive(meta)) {
         throw new ArtifactError('not_found', `${key} not found`);
       }
       if (meta.gallery) {
@@ -1156,10 +1169,11 @@ export class Store {
    */
   sweep(): Promise<number> {
     return this.gitops.withMutex(async () => {
+      if (!this.contentExpirationEnabled) return 0;
       const t = this.now();
-      const expired = [...this.index.values()].filter((m) => !isLive(m, t));
+      const expired = [...this.index.values()].filter((m) => !this.artifactIsLive(m, t));
       const expiredGalleries = [...this.galleryIndex.values()].filter(
-        (gallery) => Date.parse(gallery.expires_at) <= t,
+        (gallery) => !this.galleryIsLive(gallery, t),
       );
       if (expired.length === 0 && expiredGalleries.length === 0) return 0;
 

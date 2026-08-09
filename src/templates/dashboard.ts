@@ -7,8 +7,7 @@
 import type { ArtifactMeta, GalleryMeta } from '../types.js';
 import {
   esc,
-  expiresSoon,
-  humanExpiresIn,
+  expirationBadge,
   humanSize,
   layout,
 } from './layout.js';
@@ -43,10 +42,8 @@ function gitCell(meta: ArtifactMeta): string {
   return `<td class="git" title="${esc(title)}"><code>${esc(rev)}${dirty}</code></td>`;
 }
 
-function row(meta: ArtifactMeta, now: number): string {
-  const soon = expiresSoon(meta.expires_at, now);
+function row(meta: ArtifactMeta, now: number, contentExpirationEnabled: boolean): string {
   const url = `/${esc(meta.project)}/${esc(meta.name)}`;
-  const expiresClass = soon ? 'pill pill-soon' : 'pill';
   return `<tr data-kind="artifact">
 <td class="name"><a href="${url}">${esc(meta.name)}</a></td>
 <td>${esc(meta.project)}</td>
@@ -55,15 +52,13 @@ function row(meta: ArtifactMeta, now: number): string {
 <td class="desc">${esc(meta.description)}</td>
 <td class="num">${esc(humanSize(meta.size_bytes))}</td>
 <td class="date">${esc(shortDate(meta.created_at))}</td>
-<td class="expires"><span class="${expiresClass}" title="expires ${esc(meta.expires_at)}">${esc(humanExpiresIn(meta.expires_at, now))}</span></td>
+<td class="expires">${expirationBadge(meta.expires_at, now, contentExpirationEnabled)}</td>
 ${gitCell(meta)}
 </tr>`;
 }
 
-function galleryRow(meta: GalleryMeta, now: number): string {
-  const soon = expiresSoon(meta.expires_at, now);
+function galleryRow(meta: GalleryMeta, now: number, contentExpirationEnabled: boolean): string {
   const url = `/${esc(meta.project)}/gallery/${esc(meta.name)}`;
-  const expiresClass = soon ? 'pill pill-soon' : 'pill';
   return `<tr data-kind="gallery">
 <td class="name"><a href="${url}">${esc(meta.title)}</a><small>${esc(meta.name)}</small></td>
 <td>${esc(meta.project)}</td>
@@ -72,7 +67,7 @@ function galleryRow(meta: GalleryMeta, now: number): string {
 <td class="desc">${esc(meta.description)}</td>
 <td class="num">${meta.images.length} ${meta.images.length === 1 ? 'image' : 'images'}</td>
 <td class="date">${esc(shortDate(meta.created_at))}</td>
-<td class="expires"><span class="${expiresClass}" title="expires ${esc(meta.expires_at)}">${esc(humanExpiresIn(meta.expires_at, now))}</span></td>
+<td class="expires">${expirationBadge(meta.expires_at, now, contentExpirationEnabled)}</td>
 <td class="git">—</td>
 </tr>`;
 }
@@ -85,10 +80,17 @@ export function dashboardPage(
   metas: ArtifactMeta[],
   galleries: GalleryMeta[],
   now: number,
+  contentExpirationEnabled: boolean,
 ): string {
   const entries = [
-    ...metas.map((meta) => ({ updatedAt: meta.updated_at, html: row(meta, now) })),
-    ...galleries.map((gallery) => ({ updatedAt: gallery.updated_at, html: galleryRow(gallery, now) })),
+    ...metas.map((meta) => ({
+      updatedAt: meta.updated_at,
+      html: row(meta, now, contentExpirationEnabled),
+    })),
+    ...galleries.map((gallery) => ({
+      updatedAt: gallery.updated_at,
+      html: galleryRow(gallery, now, contentExpirationEnabled),
+    })),
   ].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const rows = entries.map((entry) => entry.html).join('\n');
   const empty = entries.length === 0

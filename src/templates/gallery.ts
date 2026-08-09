@@ -1,8 +1,7 @@
 import type { GalleryImage, GalleryMeta, JsonObject, JsonValue } from '../types.js';
 import {
   esc,
-  expiresSoon,
-  humanExpiresIn,
+  expirationBadge,
   humanSize,
   layout,
 } from './layout.js';
@@ -68,7 +67,12 @@ function groups(images: GalleryViewImage[]): Array<{ name: string | null; images
   return [...grouped.entries()].map(([name, list]) => ({ name, images: list }));
 }
 
-export function galleryPage(gallery: GalleryMeta, store: Store, now: number): string {
+export function galleryPage(
+  gallery: GalleryMeta,
+  store: Store,
+  now: number,
+  contentExpirationEnabled: boolean,
+): string {
   const images: GalleryViewImage[] = gallery.images.map((image) => {
     const artifact = store.get(gallery.project, image.name)!;
     return {
@@ -92,12 +96,10 @@ export function galleryPage(gallery: GalleryMeta, store: Store, now: number): st
 </section>`;
   }).join('\n');
 
-  const soon = expiresSoon(gallery.expires_at, now);
-  const pillClass = soon ? 'pill pill-soon' : 'pill';
   const galleryUrl = `/${esc(gallery.project)}/gallery/${esc(gallery.name)}`;
   const zipUrl = `${galleryUrl}/download.zip`;
   const headerRight = `<span class="agent">${esc(gallery.updated_by)}</span>
-<span class="${pillClass}" title="expires ${esc(gallery.expires_at)}">${esc(humanExpiresIn(gallery.expires_at, now))}</span>
+${expirationBadge(gallery.expires_at, now, contentExpirationEnabled)}
 <div class="btns">
   <button type="button" class="btn" data-copy-url="${galleryUrl}">Copy link</button>
   <a class="btn" href="${zipUrl}">Download ZIP</a>

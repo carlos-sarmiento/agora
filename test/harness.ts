@@ -68,7 +68,10 @@ export async function makeHarness(
     gitops,
     repoDir,
     cacheDir,
-    config: { allowed_extensions: [...DEFAULT_ALLOWED_EXTENSIONS] },
+    config: {
+      allowed_extensions: [...DEFAULT_ALLOWED_EXTENSIONS],
+      content_expiration_enabled: true,
+    },
     now,
   });
 

@@ -35,6 +35,10 @@ import { pollUntil } from './harness.js';
 
 const TOKEN = 'p5-token-0123456789abcd';
 const ACCEPT = 'application/json, text/event-stream';
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9WlQnH0AAAAASUVORK5CYII=',
+  'base64',
+);
 
 let renderer: Renderer;
 beforeAll(async () => {
@@ -55,7 +59,7 @@ interface Ctx {
   now: () => number;
 }
 
-async function boot(): Promise<Ctx> {
+async function boot(opts: { omitContentExpirationSetting?: boolean } = {}): Promise<Ctx> {
   const root = await mkdtemp(join(tmpdir(), 'artifacts-p5-'));
   const repoDir = join(root, 'artifacts');
   const cacheDir = join(root, 'cache');
@@ -70,6 +74,7 @@ async function boot(): Promise<Ctx> {
     [
       'base_url: http://localhost:8700',
       `data_dir: ${root}`,
+      ...(opts.omitContentExpirationSetting ? [] : ['content_expiration_enabled: true']),
       'git:',
       `  remote: "file://${remoteDir}"`,
       'agents:',
@@ -201,6 +206,60 @@ describe('P5 gate — expiry across read surfaces + sweep', () => {
     expect(existsSync(join(ctx.repoDir, 'p5', 'doc.md'))).toBe(false);
     // last_sweep_at is stamped after a sweep.
     expect(ctx.sweeper.lastSweepAt).not.toBeNull();
+  });
+});
+
+describe('P5 gate — permanent content is the config default', () => {
+  let ctx: Ctx;
+  beforeEach(async () => {
+    ctx = await boot({ omitContentExpirationSetting: true });
+  });
+  afterEach(async () => {
+    await teardown(ctx);
+  });
+
+  it('keeps past-dated content while still purging expired staging uploads', async () => {
+    await call(ctx.base, 'publish_artifact', {
+      project: 'p5',
+      name: 'permanent.md',
+      upload_handle: await upload(ctx.base, Buffer.from('# Permanent\n\nkeep me')),
+      description: 'permanent by default',
+      ttl_days: 1,
+    });
+    await call(ctx.base, 'manage_gallery', {
+      action: 'create',
+      project: 'p5',
+      name: 'permanent-gallery',
+      title: 'Permanent gallery',
+      ttl_days: 1,
+      images: [{ name: 'permanent.png', upload_handle: await upload(ctx.base, PNG) }],
+    });
+    await upload(ctx.base, Buffer.from('unclaimed staging upload'));
+    expect(await ctx.staging.binCount()).toBe(1);
+
+    const bodyCache = join(ctx.cacheDir, 'p5', 'permanent.md.body.html');
+    ctx.advance(25 * 60 * 60 * 1000);
+
+    const web = await fetch(`${ctx.base}/p5/permanent.md`);
+    expect(web.status).toBe(200);
+    expect(await web.text()).toContain('Permanent');
+    const gallery = await fetch(`${ctx.base}/p5/gallery/permanent-gallery`);
+    expect(gallery.status).toBe(200);
+    expect(await gallery.text()).toContain('Permanent');
+    const dashboard = await fetch(ctx.base);
+    expect(await dashboard.text()).toContain('Permanent');
+    expect(ctx.store.get('p5', 'permanent.md')).toBeDefined();
+    expect(ctx.store.getGallery('p5', 'permanent-gallery')).toBeDefined();
+
+    await ctx.sweeper.runSweep();
+
+    expect(existsSync(join(ctx.repoDir, 'p5', 'permanent.md'))).toBe(true);
+    expect(existsSync(join(ctx.repoDir, '.index', 'p5', 'permanent.md.json'))).toBe(true);
+    expect(existsSync(bodyCache)).toBe(true);
+    expect(existsSync(join(ctx.repoDir, '.galleries', 'p5', 'permanent-gallery.json'))).toBe(true);
+    expect(existsSync(join(ctx.repoDir, 'p5', 'permanent.png'))).toBe(true);
+    expect(gitLog(ctx.repoDir).some((message) => message.startsWith('expire:'))).toBe(false);
+    expect(await ctx.staging.binCount()).toBe(0);
   });
 });
 

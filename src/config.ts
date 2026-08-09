@@ -40,6 +40,9 @@ const ConfigSchema = z
       .transform((s) => s.replace(/\/$/, '')),
     port: z.number().int().positive().default(8700),
     data_dir: z.string().min(1).default('/data'),
+    // Content retention is permanent unless operators explicitly opt into TTL
+    // enforcement. Staging upload handles keep their separate short lifetime.
+    content_expiration_enabled: z.boolean().default(false),
     default_ttl_days: z.number().int().min(1).max(30).default(7),
     max_ttl_days: z.number().int().min(1).max(30).default(30),
     staging_claim_minutes: z.number().int().positive().default(30),

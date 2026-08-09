@@ -52,6 +52,19 @@ export function expiresSoon(expiresAtIso: string, now: number): boolean {
   return ms > 0 && ms < 24 * 60 * 60 * 1000;
 }
 
+/** Expiry pill shared by dashboards and viewer headers. */
+export function expirationBadge(
+  expiresAtIso: string,
+  now: number,
+  contentExpirationEnabled: boolean,
+): string {
+  if (!contentExpirationEnabled) {
+    return '<span class="pill" title="content expiration disabled">Permanent</span>';
+  }
+  const pillClass = expiresSoon(expiresAtIso, now) ? 'pill pill-soon' : 'pill';
+  return `<span class="${pillClass}" title="expires ${esc(expiresAtIso)}">${esc(humanExpiresIn(expiresAtIso, now))}</span>`;
+}
+
 /**
  * The inline theme script. Runs synchronously in `<head>` before paint:
  * reads `localStorage.theme`, falling back to `prefers-color-scheme`, and sets
@@ -114,9 +127,11 @@ ${opts.body}
  * The header-bar metadata block shared by artifact viewers: agent name + expiry
  * pill. `now` decides the pill's red/muted class.
  */
-export function metaBadges(meta: ArtifactMeta, now: number): string {
-  const soon = expiresSoon(meta.expires_at, now);
-  const pillClass = soon ? 'pill pill-soon' : 'pill';
+export function metaBadges(
+  meta: ArtifactMeta,
+  now: number,
+  contentExpirationEnabled: boolean,
+): string {
   return `<span class="agent">${esc(meta.agent)}</span>` +
-    `<span class="${pillClass}" title="expires ${esc(meta.expires_at)}">${esc(humanExpiresIn(meta.expires_at, now))}</span>`;
+    expirationBadge(meta.expires_at, now, contentExpirationEnabled);
 }

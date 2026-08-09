@@ -59,6 +59,7 @@ export interface MarkdownPageOptions {
   rawSource: string;
   toc: TocEntry[] | null;
   now: number;
+  contentExpirationEnabled: boolean;
 }
 
 /**
@@ -68,9 +69,9 @@ export interface MarkdownPageOptions {
  * clipboard gets the exact bytes.
  */
 export function markdownPage(opts: MarkdownPageOptions): string {
-  const { meta, bodyHtml, rawSource, toc, now } = opts;
+  const { meta, bodyHtml, rawSource, toc, now, contentExpirationEnabled } = opts;
   const headerRight =
-    metaBadges(meta, now) +
+    metaBadges(meta, now, contentExpirationEnabled) +
     `<div class="btns">` +
     `<button type="button" data-toggle-raw>Raw</button>` +
     `<button type="button" data-copy-md>Copy MD</button>` +

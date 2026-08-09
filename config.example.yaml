@@ -2,6 +2,7 @@
 base_url: http://localhost:8700     # REQUIRED; validator strips trailing slash
 port: 8700
 data_dir: /data                     # repo at {data_dir}/artifacts, cache/, staging/
+content_expiration_enabled: false   # omitted = false; content is permanent
 default_ttl_days: 7                 # 1–30
 max_ttl_days: 30                    # 1–30
 staging_claim_minutes: 30           # > 0

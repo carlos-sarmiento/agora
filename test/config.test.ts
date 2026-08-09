@@ -24,6 +24,7 @@ const HAPPY = `
 base_url: http://localhost:8700
 port: 8700
 data_dir: /data
+content_expiration_enabled: true
 default_ttl_days: 7
 max_ttl_days: 30
 staging_claim_minutes: 30
@@ -45,6 +46,7 @@ describe('loadConfig happy path', () => {
     expect(cfg.base_url).toBe('http://localhost:8700');
     expect(cfg.port).toBe(8700);
     expect(cfg.data_dir).toBe('/data');
+    expect(cfg.content_expiration_enabled).toBe(true);
     expect(cfg.default_ttl_days).toBe(7);
     expect(cfg.max_ttl_days).toBe(30);
     expect(cfg.staging_claim_minutes).toBe(30);
@@ -69,6 +71,7 @@ agents:
     );
     expect(cfg.port).toBe(8700);
     expect(cfg.data_dir).toBe('/data');
+    expect(cfg.content_expiration_enabled).toBe(false);
     expect(cfg.default_ttl_days).toBe(7);
     expect(cfg.max_ttl_days).toBe(30);
     expect(cfg.staging_claim_minutes).toBe(30);
