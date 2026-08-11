@@ -6,6 +6,7 @@
 
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { join, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { ZipFile } from 'yazl';
@@ -384,16 +385,19 @@ async function renderMarkdownPage(
   // Render threw or produced nothing ⇒ raw bytes fallback.
   if (bodyHtml === null) return serveRaw(c, abs, name, 'inline');
 
-  let rawSource: string;
+  let rawBytes: Buffer;
   try {
-    rawSource = await readFile(abs, 'utf8');
+    rawBytes = await readFile(abs);
   } catch {
     return missingBacking(c, project, name);
   }
+  const rawSource = rawBytes.toString('utf8');
+  const sourceHash = createHash('sha256').update(rawBytes).digest('hex');
   return c.html(markdownPage({
     meta,
     bodyHtml,
     rawSource,
+    sourceHash,
     toc,
     now,
     contentExpirationEnabled: store.contentExpirationEnabled,

@@ -291,8 +291,30 @@ main.markdown {
 .markdown .task-list-item {
   list-style: none;
 }
-.markdown .task-list-item input {
-  margin-right: 0.5rem;
+
+.markdown .task-list-item-checkbox {
+  width: 1.05rem;
+  height: 1.05rem;
+  margin: 0 0.55rem 0 -1.6rem;
+  vertical-align: -0.12rem;
+  accent-color: var(--link);
+  cursor: pointer;
+}
+
+.markdown .task-list-item-checkbox:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: 2px;
+}
+
+.markdown .task-list-item-label {
+  cursor: pointer;
+  transition: color 120ms ease, opacity 120ms ease;
+}
+
+.markdown .task-list-item-checkbox:checked + .task-list-item-label {
+  color: var(--muted);
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
 }
 
 /* Footnotes. */

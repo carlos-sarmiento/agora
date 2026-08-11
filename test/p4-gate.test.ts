@@ -15,6 +15,7 @@
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, rm, writeFile, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -126,6 +127,11 @@ describe('P4 gate — markdown rendering', () => {
       expect(body).toContain('footnote-backref');
       // task list checkboxes (@mdit/plugin-tasklist).
       expect(body).toContain('type="checkbox"');
+      expect(body).not.toContain('disabled="disabled"');
+      expect(body).toContain('data-task-list-state="p4/kitchen-sink.md"');
+      expect(body).toContain(
+        `data-task-list-hash="${createHash('sha256').update(src).digest('hex')}"`,
+      );
       // all 5 callouts (fallback → callout callout-{type}).
       for (const t of ['note', 'tip', 'important', 'warning', 'caution']) {
         expect(body).toContain(`callout callout-${t}`);

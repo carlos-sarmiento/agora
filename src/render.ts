@@ -185,7 +185,9 @@ export async function createRenderer(): Promise<Renderer> {
   );
   md.use(anchor, { permalink: anchor.permalink.headerLink({ safariReaderFix: true }) });
   md.use(footnote);
-  md.use(tasklist);
+  // Task checkboxes are interactive in the viewer. site.js persists their
+  // browser-local state against the markdown source hash emitted by the page.
+  md.use(tasklist, { disabled: false });
   md.use(calloutPlugin);
   installMermaidFenceInterceptor(md); // LAST
 

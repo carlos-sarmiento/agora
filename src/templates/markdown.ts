@@ -57,6 +57,8 @@ export interface MarkdownPageOptions {
   bodyHtml: string;
   /** Raw markdown source, embedded for the instant raw⇄rendered toggle. */
   rawSource: string;
+  /** SHA-256 of the exact source bytes, used to invalidate local task state. */
+  sourceHash: string;
   toc: TocEntry[] | null;
   now: number;
   contentExpirationEnabled: boolean;
@@ -69,7 +71,15 @@ export interface MarkdownPageOptions {
  * clipboard gets the exact bytes.
  */
 export function markdownPage(opts: MarkdownPageOptions): string {
-  const { meta, bodyHtml, rawSource, toc, now, contentExpirationEnabled } = opts;
+  const {
+    meta,
+    bodyHtml,
+    rawSource,
+    sourceHash,
+    toc,
+    now,
+    contentExpirationEnabled,
+  } = opts;
   const headerRight =
     metaBadges(meta, now, contentExpirationEnabled) +
     `<div class="btns">` +
@@ -80,7 +90,9 @@ export function markdownPage(opts: MarkdownPageOptions): string {
     `</div>`;
 
   const body = `${toc ? tocNav(toc) : ''}
-<article class="rendered" data-rendered-body>
+<article class="rendered" data-rendered-body
+  data-task-list-state="${esc(`${meta.project}/${meta.name}`)}"
+  data-task-list-hash="${esc(sourceHash)}">
 ${bodyHtml}
 </article>
 <pre class="raw-view" data-raw-view hidden></pre>

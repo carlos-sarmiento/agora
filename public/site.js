@@ -1,8 +1,8 @@
 // Artifacts client script (vanilla, no build). Covers: theme toggle,
-// dashboard filter, copy buttons incl. per-code-block, the instant
-// raw⇄rendered toggle, and the mermaid theme re-render hook. The theme has
-// already been applied by the inline <head> script before paint; this only
-// wires the toggle and the interactive controls.
+// dashboard filter, copy buttons incl. per-code-block, interactive
+// browser-persisted Markdown task lists, the instant raw⇄rendered toggle, and
+// the mermaid theme re-render hook. The theme has already been applied by
+// the inline <head> script before paint; this only wires the controls.
 
 (function () {
   'use strict';
@@ -95,6 +95,71 @@
     btn.style.right = '0.4rem';
     pre.appendChild(btn);
   });
+
+  // ---- Markdown task list state ------------------------------------------
+  // State is intentionally local to this browser. Checkbox positions are safe
+  // only while the source is unchanged, so the server supplies a SHA-256 and a
+  // stable project/name ID. A changed hash resets every checkbox before saving
+  // the new empty state.
+  var taskRoot = document.querySelector('[data-task-list-state]');
+  if (taskRoot) {
+    var taskBoxes = Array.prototype.slice.call(
+      taskRoot.querySelectorAll('input.task-list-item-checkbox[type="checkbox"]'),
+    );
+    var taskDocumentId = taskRoot.getAttribute('data-task-list-state') || location.pathname;
+    var taskSourceHash = taskRoot.getAttribute('data-task-list-hash') || '';
+    var taskStorageKey = 'agora:markdown-task-state:v1:' + taskDocumentId;
+    var taskStoredValue = null;
+    var taskHadStoredValue = false;
+
+    try {
+      var taskStoredJson = localStorage.getItem(taskStorageKey);
+      taskHadStoredValue = taskStoredJson !== null;
+      if (taskStoredJson !== null) taskStoredValue = JSON.parse(taskStoredJson);
+    } catch (e) {
+      taskStoredValue = null;
+    }
+
+    var taskStoredStateIsCurrent =
+      taskStoredValue &&
+      taskStoredValue.hash === taskSourceHash &&
+      Array.isArray(taskStoredValue.checked);
+
+    var saveTaskState = function () {
+      var checked = [];
+      taskBoxes.forEach(function (box, index) {
+        if (box.checked) checked.push(index);
+      });
+      try {
+        localStorage.setItem(taskStorageKey, JSON.stringify({
+          hash: taskSourceHash,
+          checked: checked
+        }));
+      } catch (e) {
+        /* storage may be unavailable; the checkboxes remain interactive */
+      }
+    };
+
+    if (taskStoredStateIsCurrent) {
+      var checkedTaskIndexes = new Set(
+        taskStoredValue.checked.filter(function (index) {
+          return Number.isInteger(index) && index >= 0 && index < taskBoxes.length;
+        }),
+      );
+      taskBoxes.forEach(function (box, index) {
+        box.checked = checkedTaskIndexes.has(index);
+      });
+    } else if (taskHadStoredValue) {
+      taskBoxes.forEach(function (box) {
+        box.checked = false;
+      });
+      saveTaskState();
+    }
+
+    taskBoxes.forEach(function (box) {
+      box.addEventListener('change', saveTaskState);
+    });
+  }
 
   // ---- Raw ⇄ rendered toggle ----------------------------------------------
   var toggleRaw = document.querySelector('[data-toggle-raw]');

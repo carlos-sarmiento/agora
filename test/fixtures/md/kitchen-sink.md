@@ -7,7 +7,7 @@ mermaid, and code fences across several languages.
 ## Text formatting
 
 This paragraph has **bold**, *italic*, `inline code`, and a
-[link](https://example.com). Autolinked: https://example.org.
+[link](https://example.com). Autolinked: <https://example.org>.
 
 Typographer smart quotes -- "like these" -- and an em dash.
 
@@ -29,7 +29,7 @@ Typographer smart quotes -- "like these" -- and an em dash.
 ## Table
 
 | Column A | Column B |
-|----------|----------|
+| -------- | -------- |
 | a1       | b1       |
 | a2       | b2       |
 

@@ -72,6 +72,9 @@ export function expirationBadge(
  */
 const THEME_INIT_SCRIPT = `(function(){try{var t=localStorage.getItem('theme');if(t==='dark'||(t===null&&matchMedia('(prefers-color-scheme: dark)').matches)){document.documentElement.classList.add('dark');}}catch(e){}})();`;
 
+/** Cache-bust static assets when their browser-facing behavior changes. */
+const ASSET_VERSION = '2026-08-11-1';
+
 export interface LayoutOptions {
   title: string;
   /** Extra markup for the header bar's right side (buttons, badges). */
@@ -101,7 +104,7 @@ export function layout(opts: LayoutOptions): string {
 <title>${esc(opts.title)}</title>
 <script>${THEME_INIT_SCRIPT}</script>
 <link rel="icon" href="/assets/favicon.svg">
-<link rel="stylesheet" href="/assets/site.css">
+<link rel="stylesheet" href="/assets/site.css?v=${ASSET_VERSION}">
 ${opts.headExtra ?? ''}
 </head>
 <body>
@@ -118,7 +121,7 @@ ${opts.headExtra ?? ''}
 <main class="${mainClass}">
 ${opts.body}
 </main>
-<script src="/assets/site.js" defer></script>
+<script src="/assets/site.js?v=${ASSET_VERSION}" defer></script>
 </body>
 </html>`;
 }

@@ -19,6 +19,10 @@ sweeper purges abandoned staging uploads every 10 minutes and, only when
 explicitly enabled, expires published content. Configuration is one plaintext
 YAML file.
 
+Markdown task-list checkboxes are interactive and saved in each visitor's
+browser by checkbox position. Replacing the Markdown with different source
+bytes clears that browser-local task state.
+
 Intended exposure is a trusted LAN / Tailscale network: viewing is
 unauthenticated; only publishing requires a token.
 
