@@ -106,6 +106,12 @@
     var taskBoxes = Array.prototype.slice.call(
       taskRoot.querySelectorAll('input.task-list-item-checkbox[type="checkbox"]'),
     );
+    // Rendered bodies are cached across deploys. Older cache entries still
+    // carry the task-list plugin's former disabled attribute, so normalize
+    // them before applying browser state.
+    taskBoxes.forEach(function (box) {
+      box.removeAttribute('disabled');
+    });
     var taskDocumentId = taskRoot.getAttribute('data-task-list-state') || location.pathname;
     var taskSourceHash = taskRoot.getAttribute('data-task-list-hash') || '';
     var taskStorageKey = 'agora:markdown-task-state:v1:' + taskDocumentId;

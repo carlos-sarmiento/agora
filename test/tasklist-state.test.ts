@@ -4,16 +4,22 @@ import { describe, expect, it } from 'vitest';
 
 interface CheckboxStub {
   checked: boolean;
+  disabled: boolean;
   listeners: Record<string, () => void>;
   addEventListener(type: string, listener: () => void): void;
+  removeAttribute(name: string): void;
 }
 
 function checkbox(checked: boolean): CheckboxStub {
   return {
     checked,
+    disabled: true,
     listeners: {},
     addEventListener(type, listener) {
       this.listeners[type] = listener;
+    },
+    removeAttribute(name) {
+      if (name === 'disabled') this.disabled = false;
     },
   };
 }
@@ -83,6 +89,7 @@ describe('Markdown task list browser state', () => {
     );
 
     expect(boxes.map((box) => box.checked)).toEqual([false, true, false]);
+    expect(boxes.every((box) => !box.disabled)).toBe(true);
 
     boxes[0]!.checked = true;
     boxes[0]!.listeners.change!();
