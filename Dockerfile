@@ -32,7 +32,8 @@ COPY public ./public
 # files) can land group-only — unreadable by an arbitrary --user. Normalize
 # the whole tree; do NOT narrow this to the COPY'd paths (tried once: /app and
 # node_modules stayed 750/770 on CI even though local builds looked fine).
-RUN chmod -R a+rX /app
+RUN chmod -R a+rX /app && mkdir -p /data && chmod 1777 /data
+USER 1003:1003
 VOLUME /data
 EXPOSE 8700
 CMD ["node", "dist/main.js"]

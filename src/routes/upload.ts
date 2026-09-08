@@ -7,7 +7,7 @@
 import { createWriteStream } from 'node:fs';
 import { mkdir, rm } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { Hono, MiddlewareHandler } from 'hono';
@@ -16,7 +16,7 @@ import type { Config } from '../config.js';
 import type { Staging } from '../staging.js';
 import type { StagingRecord } from '../types.js';
 
-type Env = { Bindings: HttpBindings; Variables: { identity: string } };
+type Env = { Bindings: HttpBindings; Variables: { identity: string; uploadDigest?: string } };
 
 export interface UploadDeps {
   config: Config;
@@ -60,9 +60,11 @@ export function registerUploadRoute(
     // exceeds the cap. Under stream.pipeline() the throw tears down the whole
     // chain cleanly (source + sink destroyed, sink fd closed) — no destroy-race
     // (I1). `size` holds the final byte count on the success path.
+    const hash = createHash('sha256');
     let size = 0;
     const counter = new Transform({
       transform(chunk: Buffer, _enc, cb) {
+        hash.update(chunk);
         size += chunk.byteLength;
         if (size > maxBytes) {
           cb(new CapExceededError());
@@ -89,6 +91,12 @@ export function registerUploadRoute(
       // record, partial deleted. Nothing useful to return to a disconnected
       // client, but keep a defined response.
       return c.json({ error: 'internal', message: 'upload failed' }, 500);
+    }
+
+    const expected = c.get('uploadDigest');
+    if (expected && hash.digest('base64url') !== expected) {
+      await cleanup();
+      return c.json({ error: 'Upload does not match attested digest' }, 401);
     }
 
     const createdAt = new Date(now()).toISOString();

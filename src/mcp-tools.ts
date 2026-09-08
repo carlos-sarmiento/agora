@@ -141,7 +141,7 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
     {
       title: 'Publish artifact',
       description:
-        "Publish an uploaded artifact to the Agora host and get a shareable URL. First POST raw bytes to {base_url}/upload with your bearer token, then provide the returned upload_handle here. File bytes are not accepted directly in MCP calls. kind:'bundle' unpacks an uploaded zip as a static site served at the artifact URL. description is required on first publish. If project/name already exists you get a conflict error carrying the existing artifact's metadata — pass overwrite:true only after confirming you want to replace it. Content is permanent unless the server explicitly enables TTL enforcement.",
+        "Publish an uploaded artifact to the Agora host and get a shareable URL. First upload raw bytes to {base_url}/upload using your configured authentication. Nebartva agents use nebartva-http --service agora --url {base_url}/upload --body-file /absolute/path; legacy agents use their bearer token. Then provide the returned upload_handle here. File bytes are not accepted directly in MCP calls. kind:'bundle' unpacks an uploaded zip as a static site served at the artifact URL. description is required on first publish. If project/name already exists you get a conflict error carrying the existing artifact's metadata — pass overwrite:true only after confirming you want to replace it. Content is permanent unless the server explicitly enables TTL enforcement.",
       inputSchema: {
         project: z.string(),
         name: z.string(),

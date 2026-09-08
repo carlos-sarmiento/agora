@@ -6,6 +6,7 @@
 import { readFileSync } from 'node:fs';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
+import { NebartvaSchema } from './nebartva.js';
 import { DEFAULT_ALLOWED_EXTENSIONS } from './names.js';
 
 /** Typed error carrying the config path and the human-readable issue. */
@@ -62,8 +63,10 @@ const ConfigSchema = z
       .default({}),
     // >= 1 agent required.
     agents: z.array(AgentSchema).min(1),
+    nebartva: NebartvaSchema.optional(),
   })
   .strict()
+  .refine((c) => !c.nebartva || c.nebartva.agent_ids.every((id) => c.agents.some((a) => a.name === id)), { message: 'Nebartva agents must be registered' })
   // A default TTL above the max would make every default-TTL publish invalid.
   .refine((c) => c.default_ttl_days <= c.max_ttl_days, {
     path: ['default_ttl_days'],

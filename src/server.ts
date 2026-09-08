@@ -2,7 +2,9 @@
 // (both bearer-guarded), the P4 web viewer/dashboard routes (routes/web.ts,
 // §5.10), and the P5 special routes + /healthz, which live in web.ts.
 
-import { timingSafeEqual } from 'node:crypto';
+import { authorize, AuthorizationError, signedDigest, uniqueHeader, validateGrant } from './nebartva.js';
+import { bodyLimit } from 'hono/body-limit';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { Hono } from 'hono';
 import type { MiddlewareHandler } from 'hono';
 import type { HttpBindings } from '@hono/node-server';
@@ -17,7 +19,7 @@ import { registerWebRoutes } from './routes/web.js';
 import { notFoundPage } from './templates/notfound.js';
 import { buildMcpServer, type McpDeps } from './mcp-tools.js';
 
-export type AppEnv = { Bindings: HttpBindings; Variables: { identity: string } };
+export type AppEnv = { Bindings: HttpBindings; Variables: { identity: string; uploadDigest?: string } };
 
 export interface ServerDeps {
   config: Config;
@@ -45,6 +47,20 @@ export interface BuiltApp {
 export function makeBearerAuth(config: Config): MiddlewareHandler<AppEnv> {
   const agents = config.agents.map((a) => ({ name: a.name, buf: Buffer.from(a.token, 'utf8') }));
   return async (c, next) => {
+    try {
+      const attestation = uniqueHeader(c, 'nebartva-request');
+      if (config.nebartva && attestation) {
+        const upload = c.req.path === '/upload';
+        const digest = upload ? signedDigest(attestation) : createHash('sha256').update(Buffer.from(await c.req.arrayBuffer())).digest('base64url');
+        c.set('identity', await authorize(config.nebartva, c, digest));
+        if (upload) c.set('uploadDigest', digest);
+        await next();
+        return;
+      }
+    } catch (error) {
+      if (error instanceof AuthorizationError) return c.json({ error: error.message }, error.status);
+      return c.json({ error: 'Invalid signed request' }, 401);
+    }
     const header = c.req.header('authorization') ?? '';
     const m = /^Bearer (.+)$/.exec(header);
     const token = m?.[1];
@@ -58,7 +74,7 @@ export function makeBearerAuth(config: Config): MiddlewareHandler<AppEnv> {
         matched = agent.name;
       }
     }
-    if (matched === null) return c.json({ error: 'unauthorized' }, 401);
+    if (matched === null || config.nebartva?.agent_ids.includes(matched)) return c.json({ error: 'unauthorized' }, 401);
     c.set('identity', matched);
     await next();
   };
@@ -68,6 +84,14 @@ export function buildApp(deps: ServerDeps): BuiltApp {
   const { config, gitops, store, staging, repoDir, version, now } = deps;
   const app = new Hono<AppEnv>();
   const bearerAuth = makeBearerAuth(config);
+  app.post('/grants/validate', bodyLimit({ maxSize: 65536 }), async (c) => {
+    if (!config.nebartva) return c.json({ valid: false }, 404);
+    try { return c.json(validateGrant(config.nebartva, uniqueHeader(c, 'authorization'), await c.req.json())); }
+    catch (error) {
+      if (error instanceof AuthorizationError) return c.json({ error: error.message }, error.status);
+      return c.json({ valid: false }, 400);
+    }
+  });
   const sweeper = new Sweeper({ store, staging, now });
 
   const mcpDeps: McpDeps = { config, store, staging, repoDir, now };
