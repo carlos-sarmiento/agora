@@ -3,7 +3,7 @@
 // that into `config error: {path}: {issue}` on stderr + exit 1. main.ts
 // is NOT part of P0 — this module only throws.
 
-import { readFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 import { NebartvaSchema } from './nebartva.js';
@@ -92,7 +92,16 @@ function firstIssue(err: z.ZodError): string {
 export function loadConfig(path: string): Config {
   let raw: string;
   try {
-    raw = readFileSync(path, 'utf8');
+    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const info = fstatSync(fd);
+      if (!info.isFile() || (info.mode & 0o077) !== 0 || info.size > 1024 * 1024) {
+        throw new Error('configuration must be a private regular file of at most 1 MiB');
+      }
+      raw = readFileSync(fd, 'utf8');
+    } finally {
+      closeSync(fd);
+    }
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     throw new ConfigError(path, `cannot read file: ${msg}`);
@@ -101,9 +110,9 @@ export function loadConfig(path: string): Config {
   let parsed: unknown;
   try {
     parsed = parseYaml(raw);
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
-    throw new ConfigError(path, `invalid YAML: ${msg}`);
+  } catch {
+    // Parser diagnostics can contain source lines with credentials.
+    throw new ConfigError(path, 'invalid YAML');
   }
 
   const result = ConfigSchema.safeParse(parsed);

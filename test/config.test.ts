@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { chmodSync, mkdtempSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadConfig, ConfigError } from '../src/config.js';
@@ -16,7 +16,7 @@ afterEach(() => {
 
 function writeConfig(yaml: string): string {
   const p = join(dir, 'artifacts.yaml');
-  writeFileSync(p, yaml, 'utf8');
+  writeFileSync(p, yaml, { encoding: 'utf8', mode: 0o600 });
   return p;
 }
 
@@ -108,6 +108,30 @@ agents:
 });
 
 describe('loadConfig invalid cases (-> ConfigError)', () => {
+  it('rejects a configuration readable by other users', () => {
+    const path = writeConfig(HAPPY);
+    chmodSync(path, 0o644);
+    expect(() => loadConfig(path)).toThrow('private regular file');
+  });
+
+  it('rejects symbolic links', () => {
+    const link = join(dir, 'linked.yaml');
+    symlinkSync(writeConfig(HAPPY), link);
+    expect(() => loadConfig(link)).toThrow(ConfigError);
+  });
+
+  it('does not expose malformed secret YAML in diagnostics', () => {
+    const secret = 'sensitive-token-do-not-log';
+    const path = writeConfig(`agents: [${secret}`);
+    try {
+      loadConfig(path);
+      expect.unreachable('should have thrown');
+    } catch (error) {
+      expect(error).toBeInstanceOf(ConfigError);
+      expect(String(error)).not.toContain(secret);
+    }
+  });
+
   it('missing base_url throws ConfigError', () => {
     expect(() =>
       loadConfig(

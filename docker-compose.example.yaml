@@ -1,6 +1,5 @@
 # Example compose file for the Agora host.
-# Copy to docker-compose.yaml, drop your config + tokens into ./data/config/
-# (see config.example.yaml), then `docker compose up -d`.
+# Set KALIP_CONFIG_URL and KALIP_TOKEN_FILE, then `docker compose up -d`.
 
 services:
   agora:
@@ -8,10 +7,16 @@ services:
     # Or pull a prebuilt image instead of building:
     # image: agora:latest
     restart: unless-stopped
+    user: "${AGORA_UID:-1003}:${AGORA_GID:-1003}"
     ports:
       - "8700:8700"
     volumes:
-      # Persists the git working tree, render cache, staging, and config across
-      # restarts. The index is rebuilt from sidecars on boot, so a restart
-      # never loses artifacts. Put agora.yaml at ./data/config/agora.yaml.
+      # Persists artifacts, cache, and staging across restarts.
       - ./data:/data
+      - ${KALIP_TOKEN_FILE:?Set KALIP_TOKEN_FILE}:/run/secrets/kalip-token:ro
+    tmpfs:
+      - /run/agora:rw,nosuid,nodev,mode=1777
+    environment:
+      KALIP_INIT_URL: ${KALIP_CONFIG_URL:?Set KALIP_CONFIG_URL}
+      KALIP_INIT_DESTINATION: /run/agora/config.yaml
+      KALIP_INIT_TOKEN_FILE: /run/secrets/kalip-token

@@ -34,30 +34,46 @@ unauthenticated; only publishing requires a token.
 ## Quick start (Docker)
 
 ```bash
-# 1. Prepare a data volume with your config.
-mkdir -p data/config
-cp config.example.yaml data/config/agora.yaml
-# edit data/config/agora.yaml: set base_url and a real agent token (>= 16 chars)
+# 1. Set KALIP_CONFIG_URL to the rendered Agora YAML endpoint and
+# KALIP_TOKEN_FILE to an existing private bootstrap credential file.
+mkdir -p data
 
 # 2. Build and run.
 docker build -t artifacts .
-docker run -d --name artifacts -p 8700:8700 -v "$PWD/data:/data" artifacts
+docker run -d --name artifacts --user "$(id -u):$(id -g)" \
+  -p 8700:8700 -v "$PWD/data:/data" \
+  -v "$KALIP_TOKEN_FILE:/run/secrets/kalip-token:ro" \
+  -e KALIP_INIT_URL="$KALIP_CONFIG_URL" \
+  -e KALIP_INIT_DESTINATION=/run/agora/config.yaml \
+  -e KALIP_INIT_TOKEN_FILE=/run/secrets/kalip-token artifacts
 
 # or with compose:
 cp docker-compose.example.yaml docker-compose.yaml
+export AGORA_UID="$(id -u)" AGORA_GID="$(id -g)"
 docker compose up -d
 ```
 
-The container reads its config from `/data/config/agora.yaml` by default
-(`$AGORA_CONFIG` overrides the path). The `/data` volume holds the git repo,
-render cache, staging area, and config, so a `docker restart` never loses
-artifacts — the in-memory index is rebuilt from the sidecars on boot.
+The container runs Kalip-init before starting Agora and exits if configuration
+cannot be downloaded. It installs `/run/agora/config.yaml` with mode `0600`.
+Production uses a private tmpfs for `/run/agora`; `/data` retains the git repo,
+render cache, staging area, and optional Git deploy key. Existing artifacts are
+preserved and their in-memory index is rebuilt from sidecars on boot.
+
+Production settings live in the deployment's configuration repository, with credentials
+in its adjacent SOPS overlay. Ansible manages the container and Kalip bootstrap
+credential. Existing bearer identities, Nebartva grants, and artifact retention
+settings are preserved. Publish the native config and configure Kalip access
+before rolling out the new container through Ansible.
 
 ## Quick start (local)
 
 ```bash
 npm ci
 npm run build
+mkdir -p data/config
+cp config.example.yaml data/config/agora.yaml
+chmod 600 data/config/agora.yaml
+# Edit base_url and agent credentials before starting.
 AGORA_CONFIG=./data/config/agora.yaml npm start
 # or, for development with reload:
 AGORA_CONFIG=./data/config/agora.yaml npm run dev
@@ -65,7 +81,7 @@ AGORA_CONFIG=./data/config/agora.yaml npm run dev
 
 ## Configuration
 
-One YAML file at `$AGORA_CONFIG` (default `/data/config/agora.yaml`),
+One private regular YAML file at `$AGORA_CONFIG` (default `/run/agora/config.yaml`),
 validated with zod at boot; an invalid config prints `config error: {path}:
 {issue}` to stderr and exits 1. `config.example.yaml` ships these defaults.
 

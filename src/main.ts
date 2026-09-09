@@ -23,7 +23,7 @@ function readVersion(): string {
 }
 
 async function main(): Promise<void> {
-  const configPath = process.env.AGORA_CONFIG ?? '/data/config/agora.yaml';
+  const configPath = process.env.AGORA_CONFIG ?? '/run/agora/config.yaml';
 
   let config;
   try {

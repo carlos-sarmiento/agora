@@ -2,6 +2,9 @@
 # Base image uses a FLOATING tag (node:alpine), never a digest or version pin:
 # images pick up upstream patches automatically.
 
+ARG KALIP_INIT_IMAGE=ghcr.io/carlos-sarmiento/kalip-init:latest
+FROM ${KALIP_INIT_IMAGE} AS kalip-init
+
 # --- build stage: install everything, compile TS → dist/ ---
 FROM node:alpine AS build
 WORKDIR /app
@@ -27,13 +30,18 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 COPY --from=build /app/dist ./dist
 COPY public ./public
+COPY --from=kalip-init /usr/local/bin/kalip-init /usr/local/bin/kalip-init
+COPY --chmod=0755 containers/entrypoint.sh /usr/local/bin/agora-entrypoint
 # The CI builder daemon runs with a restrictive umask, so EVERYTHING created
 # during the build (the /app WORKDIR itself, npm-ci'd node_modules, COPY'd
 # files) can land group-only — unreadable by an arbitrary --user. Normalize
 # the whole tree; do NOT narrow this to the COPY'd paths (tried once: /app and
 # node_modules stayed 750/770 on CI even though local builds looked fine).
-RUN chmod -R a+rX /app && mkdir -p /data && chmod 1777 /data
+RUN chmod -R a+rX /app \
+ && chmod a+rx /usr/local/bin/kalip-init /usr/local/bin/agora-entrypoint \
+ && mkdir -p /data /run/agora && chmod 1777 /data /run/agora
 USER 1003:1003
 VOLUME /data
 EXPOSE 8700
+ENTRYPOINT ["/usr/local/bin/agora-entrypoint"]
 CMD ["node", "dist/main.js"]
