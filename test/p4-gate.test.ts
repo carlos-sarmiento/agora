@@ -68,6 +68,7 @@ async function boot(): Promise<Ctx> {
       '  - name: p4-agent',
       '    token: p4-token-0123456789abcd',
     ].join('\n'),
+    { mode: 0o600 },
   );
   const config = loadConfig(configPath);
 

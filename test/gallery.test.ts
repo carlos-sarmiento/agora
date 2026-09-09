@@ -47,6 +47,7 @@ async function boot(): Promise<Ctx> {
       '  - name: gallery-agent',
       `    token: ${TOKEN}`,
     ].join('\n'),
+    { mode: 0o600 },
   );
   const config = loadConfig(configPath);
   let nowMs = Date.now();

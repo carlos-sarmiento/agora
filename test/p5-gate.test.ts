@@ -81,6 +81,7 @@ async function boot(opts: { omitContentExpirationSetting?: boolean } = {}): Prom
       '  - name: p5-agent',
       `    token: ${TOKEN}`,
     ].join('\n'),
+    { mode: 0o600 },
   );
   const config = loadConfig(configPath);
 

@@ -75,6 +75,7 @@ async function boot(): Promise<Ctx> {
       '  - name: p3-agent',
       `    token: ${TOKEN}`,
     ].join('\n'),
+    { mode: 0o600 },
   );
   const config = loadConfig(configPath);
 

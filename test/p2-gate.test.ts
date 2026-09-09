@@ -51,6 +51,7 @@ async function boot(opts: { claimMinutes?: number } = {}): Promise<Ctx> {
       '  - name: p2-agent',
       `    token: ${TOKEN}`,
     ].join('\n'),
+    { mode: 0o600 },
   );
   const config = loadConfig(configPath);
 
