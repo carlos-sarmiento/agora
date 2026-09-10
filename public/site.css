@@ -160,16 +160,28 @@ main {
   padding: 2rem 1.25rem;
 }
 
-/* Serif reading column: 72ch, centered. */
+/* Self-hosted reading face; no third-party requests when opening documents. */
+@font-face {
+  font-family: 'Source Sans 3';
+  src: url('/assets/fonts/source-sans-3-latin.woff2') format('woff2');
+  font-style: normal;
+  font-weight: 200 900;
+  font-display: swap;
+}
+
+/* Modern reading column, with comfortable measure on desktop and mobile. */
 main.markdown {
-  max-width: 72ch;
+  --font-body: 'Source Sans 3', 'Segoe UI', sans-serif;
+  max-width: 850px;
   margin: 0 auto;
+  padding: clamp(2rem, 5vw, 4.5rem) clamp(1.25rem, 4vw, 3rem) 6rem;
 }
 
 .markdown .rendered {
   font-family: var(--font-body);
-  font-size: 1.0625rem;
-  line-height: 1.7;
+  font-size: 1.125rem;
+  line-height: 1.75;
+  overflow-wrap: anywhere;
 }
 
 .markdown h1,
@@ -178,9 +190,46 @@ main.markdown {
 .markdown h4,
 .markdown h5,
 .markdown h6 {
-  line-height: 1.25;
   font-family: var(--font-body);
+  line-height: 1.2;
+  font-weight: 650;
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+  scroll-margin-top: 2rem;
+  margin: 2em 0 0.65em;
 }
+
+.markdown h1 { font-size: clamp(2.15rem, 5vw, 3rem); letter-spacing: -0.04em; }
+.markdown h2 { font-size: 1.75rem; padding-bottom: 0.45em; border-bottom: 1px solid var(--border); }
+.markdown h3 { font-size: 1.35rem; }
+.markdown h4 { font-size: 1.15rem; }
+.markdown h5, .markdown h6 { font-size: 1rem; }
+.markdown p { margin: 0 0 1.25em; }
+.markdown ul, .markdown ol { padding-left: 1.5em; margin: 0 0 1.25em; }
+.markdown li + li { margin-top: 0.35em; }
+.markdown li > ul, .markdown li > ol { margin-top: 0.4em; margin-bottom: 0; }
+.markdown strong { font-weight: 650; }
+.markdown .rendered a:not(.header-anchor) {
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--link) 35%, transparent);
+  text-underline-offset: 0.18em;
+}
+.markdown .rendered a:hover { text-decoration-color: currentColor; }
+.markdown img { max-width: 100%; height: auto; border-radius: 10px; }
+.markdown hr { border: 0; border-top: 1px solid var(--border); margin: 2.5rem 0; }
+.markdown .toc {
+  padding: 1.25rem 1.5rem;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--text) 3%, var(--bg));
+  margin-bottom: 2.5rem;
+}
+.markdown .toc ol { padding: 0; margin: 0; }
+.markdown .toc li { margin: 0.3rem 0; }
+.markdown .callout { border-radius: 0 10px 10px 0; padding: 1rem 1.25rem; }
+.markdown pre.shiki { border-radius: 12px; padding: 1.25rem; margin: 1.5rem 0; }
+.markdown .rendered pre { overflow-wrap: normal; }
+.markdown :focus-visible { outline: 2px solid var(--link); outline-offset: 4px; }
 
 .markdown .rendered > :first-child {
   margin-top: 0;
@@ -218,24 +267,30 @@ main.markdown {
   font-family: var(--font-mono);
 }
 
-/* Tables: full width, collapsed borders, 2px header rule, no zebra. */
+/* Scroll wide tables within the reading column. */
 .markdown table {
-  width: 100%;
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  overflow-x: auto;
   border-collapse: collapse;
-  margin: 1.25rem 0;
+  margin: 1.5rem 0;
   font-family: var(--font-ui);
   font-size: 0.95rem;
 }
 
 .markdown thead th {
-  border-bottom: 2px solid var(--border);
+  background: color-mix(in srgb, var(--text) 5%, var(--bg));
+  border-bottom: 1px solid var(--border);
+  font-weight: 600;
   text-align: left;
 }
 
 .markdown td,
 .markdown th {
   border-bottom: 1px solid var(--border);
-  padding: 0.5em 0.75em;
+  padding: 0.75em 1em;
+  vertical-align: top;
 }
 
 /* Blockquote: 3px left border in link color, padded, muted. */

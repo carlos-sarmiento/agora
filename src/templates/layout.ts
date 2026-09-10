@@ -73,7 +73,7 @@ export function expirationBadge(
 const THEME_INIT_SCRIPT = `(function(){try{var t=localStorage.getItem('theme');if(t==='dark'||(t===null&&matchMedia('(prefers-color-scheme: dark)').matches)){document.documentElement.classList.add('dark');}}catch(e){}})();`;
 
 /** Cache-bust static assets when their browser-facing behavior changes. */
-const ASSET_VERSION = '2026-09-10-1';
+const ASSET_VERSION = '2026-09-10-2';
 
 export interface LayoutOptions {
   title: string;
@@ -85,7 +85,7 @@ export interface LayoutOptions {
   body: string;
   /** Header bar left label (project / name); already `esc()`'d by caller. */
   headerTitle?: string;
-  /** Adds `class="markdown"` to <main> so the serif column styles apply. */
+  /** Adds `class="markdown"` to <main> so the reading column styles apply. */
   markdownColumn?: boolean;
 }
 
