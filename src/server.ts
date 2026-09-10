@@ -92,7 +92,8 @@ export function buildApp(deps: ServerDeps): BuiltApp {
     if (['/mcp','/upload','/grants/validate'].includes(c.req.path)) return next();
     if (c.req.path === '/healthz' && config.browser_auth) return c.json({status:'ok'});
     if (c.req.header('authorization')) {
-      await bearerAuth(c, next);
+      const rejected = await bearerAuth(c, next);
+      if (rejected) return rejected;
     } else {
     if (config.browser_auth) {
       const peer = c.env?.incoming?.socket.remoteAddress?.replace(/^::ffff:/,'');
