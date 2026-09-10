@@ -21,7 +21,7 @@ import { registerWebRoutes } from './routes/web.js';
 import { notFoundPage } from './templates/notfound.js';
 import { buildMcpServer, type McpDeps } from './mcp-tools.js';
 
-export type AppEnv = { Bindings: HttpBindings; Variables: { identity: string; human?: boolean; uploadDigest?: string } };
+export type AppEnv = { Bindings: HttpBindings; Variables: { identity: string; human?: boolean; rawArtifact?: boolean; uploadDigest?: string } };
 
 export interface ServerDeps {
   config: Config;
@@ -91,7 +91,9 @@ export function buildApp(deps: ServerDeps): BuiltApp {
   app.use('*', async (c, next) => {
     if (['/mcp','/upload','/grants/validate'].includes(c.req.path)) return next();
     if (c.req.path === '/healthz' && config.browser_auth) return c.json({status:'ok'});
-    if (c.req.header('authorization')) return bearerAuth(c,next);
+    if (c.req.header('authorization')) {
+      await bearerAuth(c, next);
+    } else {
     if (config.browser_auth) {
       const peer = c.env?.incoming?.socket.remoteAddress?.replace(/^::ffff:/,'');
       const user = c.req.header('x-forwarded-user');
@@ -100,7 +102,8 @@ export function buildApp(deps: ServerDeps): BuiltApp {
       c.set('human',true);
     }
     await next();
-    if (config.browser_auth && !['/','/library'].includes(c.req.path) && !c.req.path.startsWith('/assets/') && (/^(text\/html|image\/svg\+xml)(;|$)/.test(c.res.headers.get('content-type') ?? ''))) {
+    }
+    if (config.browser_auth && c.get('rawArtifact') && (/^(text\/html|image\/svg\+xml)(;|$)/.test(c.res.headers.get('content-type') ?? ''))) {
       // Rich artifacts can execute scripts, but cannot inherit the library's
       // authenticated origin and mutate the collection through browser APIs.
       c.header('Content-Security-Policy', 'sandbox allow-scripts allow-downloads allow-forms allow-popups');

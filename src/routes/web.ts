@@ -56,6 +56,7 @@ function serveRaw(
   name: string,
   disposition: 'inline' | 'attachment',
 ): Response {
+  c.set('rawArtifact', true);
   c.header('Content-Type', mimeFor(extOf(name)));
   c.header('Content-Disposition', `${disposition}; filename="${cdFilename(name)}"`);
   c.header('Cache-Control', 'no-cache');
@@ -243,6 +244,7 @@ export function registerWebRoutes(app: Hono<AppEnv>, deps: WebDeps): void {
 
     // Subpath names matched verbatim, case-sensitively. Bundle files are
     // always raw, inline, no wrapper. D28 MIME by the subpath extension.
+    c.set('rawArtifact', true);
     c.header('Content-Type', mimeFor(extOf(rel)));
     c.header('Content-Disposition', `inline; filename="${cdFilename(basename(rel))}"`);
     c.header('Cache-Control', 'no-cache');

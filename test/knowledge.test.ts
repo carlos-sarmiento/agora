@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { makeHarness, type Harness } from './harness.js';
+import { writeRenderCache } from '../src/render.js';
 import { Knowledge, extract } from '../src/knowledge.js';
 import {
   organize,
@@ -352,6 +353,7 @@ it('requires trusted OIDC identity and same-origin writes while retaining bearer
   config.base_url = base;
   try {
     await publish('test.md', 'Hello');
+    await writeRenderCache(h.cacheDir, 'home', 'test.md', { bodyHtml: '<p>Hello</p>', toc: null });
     await publish('report.html', '<h1>Interactive</h1>');
     expect((await fetch(base + '/home/test.md')).status).toBe(401);
     expect(
@@ -382,6 +384,11 @@ it('requires trusted OIDC identity and same-origin writes while retaining bearer
         })
       ).headers.get('content-security-policy'),
     ).toContain('sandbox');
+    const viewer = await fetch(base + '/home/test.md', {
+      headers: { 'x-forwarded-user': 'alex' },
+    });
+    expect(viewer.headers.get('content-security-policy')).toBeNull();
+    expect(await viewer.text()).toContain('/assets/site.css');
     const body = JSON.stringify({
       action: 'create_folder',
       project: 'home',
