@@ -52,7 +52,18 @@ export function uniqueHeader(c: Context<AppEnv>, name: string): string | undefin
   return value;
 }
 
-export async function authorize(config: NebartvaConfig, c: Context<AppEnv>, digest: string): Promise<string> {
+export function isMcpDiscovery(method: string, path: string, body: Uint8Array): boolean {
+  if (method !== 'POST' || !['/mcp', '/mcp/'].includes(path)) return false;
+  try {
+    const rpc = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body));
+    return rpc !== null && typeof rpc === 'object' && !Array.isArray(rpc) && rpc.jsonrpc === '2.0'
+      && ['initialize', 'tools/list', 'ping', 'notifications/initialized'].includes(rpc.method)
+      && Object.keys(rpc).every(key => ['jsonrpc', 'id', 'method', 'params'].includes(key))
+      && (rpc.params === undefined || (rpc.params !== null && typeof rpc.params === 'object' && !Array.isArray(rpc.params)));
+  } catch { return false; }
+}
+
+export async function authorize(config: NebartvaConfig, c: Context<AppEnv>, digest: string, discovery = false): Promise<string> {
   const attestation = uniqueHeader(c, 'nebartva-request');
   if (!attestation) throw new AuthorizationError(401, 'Nebartva attestation required');
   const headers: Record<string, string> = {};
@@ -64,15 +75,15 @@ export async function authorize(config: NebartvaConfig, c: Context<AppEnv>, dige
   const key = headers['idempotency-key'];
   let decision: Record<string, unknown>;
   try {
-    const response = await fetch(config.authority_url.replace(/\/$/, '') + '/v1/request-authorize', {
+    const response = await fetch(config.authority_url.replace(/\/$/, '') + (discovery ? '/v1/request-authenticate' : '/v1/request-authorize'), {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(config.timeout_seconds * 1000),
       headers: { authorization: 'Bearer ' + config.service_token, 'content-type': 'application/json' },
       body: JSON.stringify({
-        version: 'nebartva.request-authorization.v1', request_attestation: attestation,
+        version: discovery ? 'nebartva.request-authentication.v1' : 'nebartva.request-authorization.v1', request_attestation: attestation,
         observed_request: { method: c.req.method, path_query: c.env?.incoming?.url ?? url.pathname + url.search,
           headers, body_sha256: digest, ...(key ? { idempotency_key: key } : {}) },
-        capability: { type: 'agora.access', payload: { resource: 'agora' }, scope: 'agent' },
-        operation: key ? { operation_id: key } : {},
+        ...(!discovery ? { capability: { type: 'agora.access', payload: { resource: 'agora' }, scope: 'agent' },
+        operation: key ? { operation_id: key } : {} } : {}),
       }),
     });
     if (!response.ok || !response.body) throw new Error('authority failed');
@@ -89,6 +100,13 @@ export async function authorize(config: NebartvaConfig, c: Context<AppEnv>, dige
       }
     } finally { await reader.cancel(); }
     decision = JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>;
+    if (discovery) {
+      if (decision.version !== 'nebartva.request-authentication.v1' || typeof decision.authenticated !== 'boolean' || typeof decision.retry !== 'boolean') throw new Error('invalid authentication');
+      if (!decision.authenticated) throw new AuthorizationError(401, 'Invalid Nebartva request identity');
+      if (typeof decision.agent_id !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(decision.agent_id)
+          || !Number.isInteger(decision.expires_at) || Number(decision.expires_at) <= Date.now()/1000 || decision.retry || decision.reason) throw new Error('invalid identity');
+      return decision.agent_id;
+    }
     if (decision.version !== 'nebartva.request-authorization.v1' || typeof decision.allowed !== 'boolean' ||
         typeof decision.retry !== 'boolean' || !(decision.expires_at === null || Number.isInteger(decision.expires_at))) {
       throw new Error('invalid decision');
@@ -98,7 +116,7 @@ export async function authorize(config: NebartvaConfig, c: Context<AppEnv>, dige
         (decision.expires_at !== null && Number(decision.expires_at) <= Date.now() / 1000))) {
       throw new Error('invalid allow');
     }
-  } catch { throw new AuthorizationError(503, 'Nebartva authority unavailable or invalid response'); }
+  } catch (error) { if (error instanceof AuthorizationError) throw error; throw new AuthorizationError(503, 'Nebartva authority unavailable or invalid response'); }
   if (!decision.allowed) throw new AuthorizationError(403, 'Standing Nebartva grant required');
   try {
     const outer = claims(attestation);

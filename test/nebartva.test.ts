@@ -79,3 +79,29 @@ it('still denies an unapproved agent absent from local credentials', async () =>
   app.post('/mcp', makeBearerAuth(config), (c) => c.json({ actor: c.get('identity') }));
   expect((await app.request('/mcp', {method:'POST',headers:{'nebartva-request':attestation('{}','new-agent')},body:'{}'})).status).toBe(403);
 });
+
+const authenticated = {version:'nebartva.request-authentication.v1',authenticated:true,agent_id:'helper',expires_at:Math.floor(Date.now()/1000)+300,retry:false};
+it.each(['initialize','tools/list','ping','notifications/initialized'])('authenticates %s without granting execution', async method => {
+  const authority=vi.fn(async()=>new Response(JSON.stringify(authenticated)));
+  vi.stubGlobal('fetch',authority);
+  const app=new Hono<AppEnv>(); const executed=vi.fn();
+  app.post('/mcp',makeBearerAuth(config),c=>{executed();return c.json({actor:c.get('identity')});});
+  const body=JSON.stringify({jsonrpc:'2.0',id:1,method});
+  const response=await app.request('/mcp',{method:'POST',headers:{'nebartva-request':attestation(body)},body});
+  expect(response.status).toBe(200);expect(await response.json()).toEqual({actor:'helper'});
+  expect(authority).toHaveBeenCalledWith('https://authority.example/v1/request-authenticate',expect.anything());
+  expect(JSON.parse((authority.mock.calls[0] as unknown as [string,RequestInit])[1].body as string)).not.toHaveProperty('capability');
+  expect(executed).toHaveBeenCalledTimes(1);
+  authority.mockImplementation(async()=>new Response(JSON.stringify({...allow,allowed:false,grant_id:undefined,reason:'no_matching_grant'})));
+  const call=JSON.stringify({jsonrpc:'2.0',id:2,method:'tools/call',params:{name:'search',arguments:{}}});
+  expect((await app.request('/mcp',{method:'POST',headers:{'nebartva-request':attestation(call)},body:call})).status).toBe(403);
+  expect(executed).toHaveBeenCalledTimes(1);
+});
+it.each([{authenticated:false},{authenticated:1},{expires_at:1},{retry:true},{agent_id:''},{version:'wrong'}])('rejects invalid discovery identity %j',async change=>{
+  vi.stubGlobal('fetch',vi.fn(async()=>new Response(JSON.stringify({...authenticated,...change}))));
+  const app=new Hono<AppEnv>();const executed=vi.fn();
+  app.post('/mcp',makeBearerAuth(config),c=>{executed();return c.json({});});
+  const body=JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'});
+  expect((await app.request('/mcp',{method:'POST',headers:{'nebartva-request':attestation(body)},body})).status).toBeGreaterThanOrEqual(400);
+  expect(executed).not.toHaveBeenCalled();
+});

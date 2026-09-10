@@ -4,7 +4,7 @@ import { registerKnowledgeRoutes } from './routes/knowledge.js';
 // (both bearer-guarded), the P4 web viewer/dashboard routes (routes/web.ts,
 // §5.10), and the P5 special routes + /healthz, which live in web.ts.
 
-import { authorize, AuthorizationError, signedDigest, uniqueHeader, validateGrant } from './nebartva.js';
+import { isMcpDiscovery, authorize, AuthorizationError, signedDigest, uniqueHeader, validateGrant } from './nebartva.js';
 import { bodyLimit } from 'hono/body-limit';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { Hono } from 'hono';
@@ -54,8 +54,9 @@ export function makeBearerAuth(config: Config): MiddlewareHandler<AppEnv> {
       const attestation = uniqueHeader(c, 'nebartva-request');
       if (config.nebartva && attestation) {
         const upload = c.req.path === '/upload';
-        const digest = upload ? signedDigest(attestation) : createHash('sha256').update(Buffer.from(await c.req.arrayBuffer())).digest('base64url');
-        c.set('identity', await authorize(config.nebartva, c, digest));
+        const body = upload ? Buffer.alloc(0) : Buffer.from(await c.req.arrayBuffer());
+        const digest = upload ? signedDigest(attestation) : createHash('sha256').update(body).digest('base64url');
+        c.set('identity', await authorize(config.nebartva, c, digest, !upload && isMcpDiscovery(c.req.method, c.req.path, body)));
         if (upload) c.set('uploadDigest', digest);
         await next();
         return;
