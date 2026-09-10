@@ -1,13 +1,14 @@
 # Agora
 
-A single Node 24 / TypeScript service that stores files behind stable URLs and
-hands agents a shareable link. One process serves three surfaces:
+A Node 24 / TypeScript knowledge repository and artifact viewer. Agents can
+organize, search, read, and edit documents while retaining stable viewing URLs.
+One process serves three surfaces:
 
-- an **unauthenticated web layer** — dashboard at `/`, artifacts at
+- a **web layer** — dashboard at `/`, artifacts at
   `/{project}/{name}`, galleries at `/{project}/gallery/{name}`, raw bytes via
   `?raw=1`;
 - a **bearer-authenticated MCP endpoint** at `POST /mcp` (streamable HTTP,
-  stateless, eight tools);
+  stateless, fourteen tools);
 - a **bearer-authenticated upload endpoint** at `POST /upload` that streams up
   to 1 GB into staging and returns a claim handle.
 
@@ -23,8 +24,10 @@ Markdown task-list checkboxes are interactive and saved in each visitor's
 browser by checkbox position. Replacing the Markdown with different source
 bytes clears that browser-local task state.
 
-Intended exposure is a trusted LAN / Tailscale network: viewing is
-unauthenticated; only publishing requires a token.
+Production human access uses an OIDC provider through the reverse proxy. Agent MCP, uploads,
+and authenticated artifact downloads retain bearer access. Local instances
+without `browser_auth` retain unauthenticated viewing and disable browser
+mutation controls.
 
 ## Requirements
 
@@ -226,3 +229,79 @@ npm test         # vitest suite
 npm run typecheck # tsc --noEmit (src + tests)
 npm run build     # tsc -> dist/
 ```
+
+## Knowledge collection
+
+Open `/library` to browse projects and optional nested folders, search document
+contents, and move or rename documents and folders. The original dashboard and
+all existing artifact viewers remain available. Folder placement and display
+names live in a Git-backed `.organization.json`; existing files require no
+migration. Moves preserve original storage IDs and viewing URLs, including
+relative links in reports and bundles. Agents must use returned IDs rather than
+constructing them from display paths.
+
+The additional MCP tools are:
+
+- `browse_knowledge`: discover projects, folders, and documents with pagination.
+- `search_knowledge`: full-text and embedding search with excerpts and scope.
+- `read_document`: Markdown source or extracted HTML/PDF text, revision, line
+  ranges, and one-based PDF page selection. Follow `next_line` or `next_char`
+  when output is truncated; `start_char` resumes within the selected line range.
+- `write_document`: create Markdown directly, optionally in a folder, or replace
+  it using `expected_revision`. Direct Markdown is limited to 2 MiB; the MCP
+  transport accepts up to 16 MiB of JSON, including escaping overhead.
+- `edit_document`: ordered exact text replacements applied atomically. Each
+  `old_text` must match exactly once; stale revisions reject the entire edit.
+- `organize_knowledge`: create folders, move/rename documents, or move folders.
+
+Markdown updates preserve history, original creation time, provenance, and
+expiry when using revision-checked tools. Existing upload tools still support
+large documents and all other artifact types. Use `manage_gallery` for owned
+images; the gallery itself can be organized like other collection entries.
+
+## Search operation
+
+Search uses SQLite FTS5 plus optional Qwen embeddings through an OpenAI-compatible endpoint. Results from
+both methods are combined by reciprocal rank and deduplicated by document.
+Project/folder filtering applies to both methods. Search returns documents and
+excerpts; it does not generate answers.
+
+Markdown, plain text, JSON, CSV, HTML, and PDFs with embedded text are indexed.
+Static bundles index their root `index.html`. Gallery titles and image metadata
+are searchable. Other formats retain metadata search. Scanned PDFs require OCR
+which is not included. Extraction is limited to 32 MiB per file, 1,000 PDF pages,
+and two million indexed characters per document. Results report partial or
+failed extraction rather than silently presenting it as complete.
+
+The derived index lives at `{data_dir}/cache/search.sqlite`; documents and Git
+remain authoritative. Startup and a 30-second background interval refresh the
+index, and searches also reconcile it. Embeddings are generated in batches;
+keyword search works while embeddings are pending or the embeddings endpoint is unavailable.
+Search responses expose `semantic` as `ready`, `indexing`, `unavailable`, or
+`disabled`. Configure `embeddings.base_url`, `embeddings.model`, and an encrypted
+`embeddings.api_key`; the defaults target `https://llm.example.com/v1` and
+`Qwen/Qwen3-Embedding-8B`. Endpoint or model changes invalidate cached vectors.
+
+To rebuild, stop Agora, remove `cache/search.sqlite` and its `-wal`/`-shm`
+companions, and restart. This does not change stored documents or organization.
+
+## Human authentication and rollout
+
+Set `browser_auth.trusted_proxy_ips` to the exact socket addresses of trusted
+OIDC proxies. The example proxy uses `192.0.2.10`. Agora checks the socket
+peer and `X-Forwarded-User`; it never trusts `X-Forwarded-For` for this decision.
+Browser writes additionally require a matching Origin. Bearer requests are
+validated by Agora and do not acquire browser write privileges.
+
+The OIDC provider protects viewing, downloads, and the library. The proxy routes exact
+`/mcp`, `/upload`, and `/grants/validate` paths to application authentication.
+Bearer artifact requests bypass interactive login but still require valid
+application credentials. With human protection enabled, `/healthz` returns
+only readiness status. Rich HTML artifacts use a sandbox that permits scripts
+but does not grant the library's authenticated origin or browser storage.
+
+Production configuration remains in the deployment's configuration repository, with credentials in
+its SOPS overlay. Infrastructure routing remains in the deployment's Ansible task. Release the application, make its updated native configuration
+available through Kalip, then roll out the container and routing together using
+the existing Ansible path. Do not apply the bearer-routing bypass to an older
+Agora build, which did not authenticate viewing routes.

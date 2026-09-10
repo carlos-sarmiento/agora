@@ -64,6 +64,14 @@ const ConfigSchema = z
     // >= 1 agent required.
     agents: z.array(AgentSchema).min(1),
     nebartva: NebartvaSchema.optional(),
+    // OIDC login is enforced at the trusted reverse proxy. Browser mutations
+    // additionally require this explicit opt-in and same-origin requests.
+    browser_auth: z.object({ trusted_proxy_ips: z.array(z.string().min(1)).min(1) }).strict().optional(),
+    embeddings: z.object({
+      base_url: z.string().url().default('https://llm.example.com/v1'),
+      model: z.string().min(1).default('Qwen/Qwen3-Embedding-8B'),
+      api_key: z.string().min(1),
+    }).strict().optional(),
   })
   .strict()
   .refine((c) => !c.nebartva || c.nebartva.agent_ids.every((id) => c.agents.some((a) => a.name === id)), { message: 'Nebartva agents must be registered' })

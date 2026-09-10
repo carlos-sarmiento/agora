@@ -33,6 +33,9 @@ export interface JsonObject {
  * (2-space JSON) at `{repo}/.index/{project}/{name}.json`. `schema` is always 1.
  */
 export interface ArtifactMeta {
+  /** Derived viewer labels; never change storage identity or URLs. */
+  display_name?: string;
+  display_path?: string;
   schema: 1;
   project: string;
   name: string;

@@ -18,7 +18,7 @@ function headerRight(
 ): string {
   return (
     metaBadges(meta, now, contentExpirationEnabled) +
-    `<div class="btns"><a class="btn" href="${rawUrl(meta)}" download="${esc(meta.name)}">Download</a></div>`
+    `<div class="btns"><a class="btn" href="${rawUrl(meta)}" download="${esc(meta.display_name ?? meta.name)}">Download</a></div>`
   );
 }
 
@@ -41,12 +41,12 @@ export function mediaPage(
 
   const body = `<div class="media-frame">
 ${element}
-<p class="media-caption">${esc(meta.name)} · ${esc(humanSize(meta.size_bytes))}</p>
+<p class="media-caption">${esc(meta.display_name ?? meta.name)} · ${esc(humanSize(meta.size_bytes))}</p>
 </div>`;
 
   return layout({
-    title: `${meta.project}/${meta.name}`,
-    headerTitle: `${esc(meta.project)}/${esc(meta.name)}`,
+    title: meta.display_path ?? `${meta.project}/${meta.name}`,
+    headerTitle: esc(meta.display_path ?? `${meta.project}/${meta.name}`),
     headerRight: headerRight(meta, now, contentExpirationEnabled),
     body,
   });

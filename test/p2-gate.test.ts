@@ -170,6 +170,8 @@ describe('P2 gate — MCP endpoint + tools (real serve, port 0)', () => {
     const names = (list.json.result.tools as { name: string }[]).map((t) => t.name).sort();
     expect(names).toEqual(
       [
+        'browse_knowledge', 'search_knowledge', 'read_document',
+        'write_document', 'edit_document', 'organize_knowledge',
         'delete_artifact',
         'get_artifact',
         'get_gallery',

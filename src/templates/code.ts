@@ -23,18 +23,18 @@ export function codePage(opts: CodePageOptions): string {
     metaBadges(meta, now, contentExpirationEnabled) +
     `<div class="btns">` +
     `<button type="button" data-copy-code>Copy</button>` +
-    `<a class="btn" href="/${esc(meta.project)}/${esc(meta.name)}?raw=1" download="${esc(meta.name)}">Download</a>` +
+    `<a class="btn" href="/${esc(meta.project)}/${esc(meta.name)}?raw=1" download="${esc(meta.display_name ?? meta.name)}">Download</a>` +
     `</div>`;
 
   const body = `<div class="code-view" data-code-view>
 ${highlightedHtml}
 </div>
-<p class="media-caption">${esc(meta.name)} · ${esc(humanSize(meta.size_bytes))}</p>
+<p class="media-caption">${esc(meta.display_name ?? meta.name)} · ${esc(humanSize(meta.size_bytes))}</p>
 <template data-raw-src>${esc(rawSource)}</template>`;
 
   return layout({
-    title: `${meta.project}/${meta.name}`,
-    headerTitle: `${esc(meta.project)}/${esc(meta.name)}`,
+    title: meta.display_path ?? `${meta.project}/${meta.name}`,
+    headerTitle: esc(meta.display_path ?? `${meta.project}/${meta.name}`),
     headerRight,
     body,
   });

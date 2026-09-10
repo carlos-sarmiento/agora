@@ -73,7 +73,7 @@ export function expirationBadge(
 const THEME_INIT_SCRIPT = `(function(){try{var t=localStorage.getItem('theme');if(t==='dark'||(t===null&&matchMedia('(prefers-color-scheme: dark)').matches)){document.documentElement.classList.add('dark');}}catch(e){}})();`;
 
 /** Cache-bust static assets when their browser-facing behavior changes. */
-const ASSET_VERSION = '2026-08-11-2';
+const ASSET_VERSION = '2026-09-10-1';
 
 export interface LayoutOptions {
   title: string;
@@ -110,7 +110,7 @@ ${opts.headExtra ?? ''}
 <body>
 <header class="topbar">
   <div class="topbar-left">
-    <a class="home" href="/">Agora</a>
+    <a class="home" href="/">Agora</a><a href="/library">Library</a>
     ${opts.headerTitle ? `<span class="crumb">${opts.headerTitle}</span>` : ''}
   </div>
   <div class="topbar-right">

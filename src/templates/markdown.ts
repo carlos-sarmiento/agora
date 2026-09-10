@@ -86,7 +86,7 @@ export function markdownPage(opts: MarkdownPageOptions): string {
     `<button type="button" data-toggle-raw>Raw</button>` +
     `<button type="button" data-copy-md>Copy MD</button>` +
     `<button type="button" data-copy-html>Copy HTML</button>` +
-    `<a class="btn" href="/${esc(meta.project)}/${esc(meta.name)}?raw=1" download="${esc(meta.name)}">Download</a>` +
+    `<a class="btn" href="/${esc(meta.project)}/${esc(meta.name)}?raw=1" download="${esc(meta.display_name ?? meta.name)}">Download</a>` +
     `</div>`;
 
   const body = `${toc ? tocNav(toc) : ''}
@@ -99,8 +99,8 @@ ${bodyHtml}
 <template data-raw-src>${esc(rawSource)}</template>`;
 
   return layout({
-    title: `${meta.project}/${meta.name}`,
-    headerTitle: `${esc(meta.project)}/${esc(meta.name)}`,
+    title: meta.display_path ?? `${meta.project}/${meta.name}`,
+    headerTitle: esc(meta.display_path ?? `${meta.project}/${meta.name}`),
     headerRight,
     headExtra: bodyHasMermaid(bodyHtml) ? MERMAID_HEAD : undefined,
     markdownColumn: true,

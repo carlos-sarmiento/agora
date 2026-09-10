@@ -1,3 +1,4 @@
+import { organizationSchema } from './organization.js';
 // Git operations: the one in-process mutex every repo mutation runs
 // through, boot/init, async push retry loop, unpushed counter,
 // commit-failure rollback, and startup recovery (step 2).
@@ -254,7 +255,12 @@ export class GitOps {
         if (file.working_dir !== ' ') toStage.push(file.path);
       };
       for (const f of dirty) {
-        if (isGallerySidecar(f.path)) {
+        if (f.path === '.organization.json' && dirtyArtifactSidecars.some(sc=>shouldCommitArtifact(artifactOfSidecar(sc.path)))) {
+          try {
+            organizationSchema.parse(JSON.parse(await readFile(join(this.repoDir,f.path),'utf8')));
+            stageIfNeeded(f);
+          } catch { toRollback.push(f.path); }
+        } else if (isGallerySidecar(f.path)) {
           if (validDirtyGallerySidecars.has(f.path)) stageIfNeeded(f);
           else toRollback.push(f.path);
         } else if (isArtifactSidecar(f.path)) {

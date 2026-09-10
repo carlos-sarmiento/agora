@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { organizationSchema, type Organization, type Location } from './organization.js';
 // Artifact store: in-memory index over sidecars, publish / remove /
 // updateExpiry / sweep — every mutation inside the gitops mutex. The
 // sidecar is written LAST during publish: it is the crash-recovery marker
@@ -207,6 +209,9 @@ export type PublishInput = {
   overwrite?: boolean;
   kind?: ArtifactKind;
   git_origin?: GitOrigin;
+  location?: Location;
+  expected_revision?: string;
+  edits?: { old_text: string; new_text: string }[];
 } & ContentSource;
 
 export interface StoreOptions {
@@ -244,6 +249,52 @@ export class Store {
     this.config = opts.config;
     this.renderer = opts.renderer;
     this.now = opts.now ?? (() => Date.now());
+  }
+
+  revision(meta: ArtifactMeta, bytes: Buffer): string {
+    return createHash('sha256').update(JSON.stringify(meta)).update(bytes).digest('hex');
+  }
+
+  snapshot(project: string, name: string, maxBytes = 32 * 1024 * 1024) {
+    return this.gitops.withMutex(async () => {
+      const meta = this.get(project, name);
+      if (!meta) throw new ArtifactError('not_found', 'Document not found');
+      if (meta.kind === 'bundle') throw new ArtifactError('bad_request', 'Use the bundle viewing URL');
+      if (meta.size_bytes > maxBytes) throw new ArtifactError('bad_request', 'Document exceeds extraction limit');
+      const bytes = await readFile(this.artifactAbs(project, name));
+      return { meta: { ...meta }, bytes, revision: this.revision(meta, bytes) };
+    });
+  }
+
+  async organization(): Promise<Organization> {
+    try { return organizationSchema.parse(JSON.parse(await readFile(join(this.repoDir, '.organization.json'), 'utf8'))); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { locations: {}, folders: [] };
+      throw error;
+    }
+  }
+
+  organize(change: (org: Organization) => void, identity: string): Promise<Organization> {
+    return this.gitops.withMutex(async () => {
+      const org = await this.organization();
+      const before = JSON.stringify(org);
+      change(org);
+      if (JSON.stringify(org) === before) return org;
+      organizationSchema.parse(org);
+      const path = '.organization.json';
+      try {
+        await writeFile(join(this.repoDir, path + '.tmp'), JSON.stringify(org, null, 2) + '\n');
+        await rename(join(this.repoDir, path + '.tmp'), join(this.repoDir, path));
+        await this.gitops.addAll([path]);
+        await this.gitops.commit(`organize: by ${identity}`);
+      } catch (error) {
+        await rm(join(this.repoDir, path + '.tmp'), { force: true });
+        await this.gitops.rollbackPaths([path]);
+        throw error;
+      }
+      this.gitops.schedulePush();
+      return org;
+    });
   }
 
   /** Render-cache root, for the web route's cache read/miss path. */
@@ -475,6 +526,31 @@ export class Store {
           `${key} is owned by gallery ${existing.gallery.project}/${existing.gallery.name}; use manage_gallery`,
         );
       }
+      if (input.expected_revision !== undefined) {
+        if (!live || !existing || existing.kind === 'bundle') throw new ArtifactError('conflict', 'Document changed or was deleted');
+        const bytes = await readFile(this.artifactAbs(input.project, input.name));
+        if (this.revision(existing, bytes) !== input.expected_revision) throw new ArtifactError('conflict', 'Stale revision; read the document again', existing);
+        if (input.edits) {
+          if (existing.kind !== 'markdown') throw new ArtifactError('bad_request', 'Only Markdown supports text edits');
+          let text = bytes.toString('utf8');
+          for (const edit of input.edits) {
+            const at = text.indexOf(edit.old_text);
+            if (!edit.old_text || at < 0 || text.indexOf(edit.old_text, at + 1) >= 0) throw new ArtifactError('bad_request', 'old_text must match exactly once');
+            text = text.slice(0, at) + edit.new_text + text.slice(at + edit.old_text.length);
+          }
+          if (Buffer.byteLength(text) > 2 * 1024 * 1024) throw new ArtifactError('bad_request', 'Edited Markdown exceeds 2 MiB');
+          input = { ...input, content: Buffer.from(text) };
+        }
+      } else if (input.edits) throw new ArtifactError('bad_request', 'Edits require expected_revision');
+      const organization = await this.organization();
+      const location = input.location ?? organization.locations[key] ?? {project:input.project,folder:'',name:input.name};
+      const occupied = [...this.index.values()].filter(m=>this.artifactIsLive(m,t)&&!m.gallery).map(m=>({id:this.key(m.project,m.name),project:m.project,folder:'',name:m.name}));
+      for (const m of this.galleryIndex.values()) if (this.galleryIsLive(m,t)) occupied.push({id:`${m.project}/gallery/${m.name}`,project:m.project,folder:'',name:m.name});
+      if (occupied.some(m=>{
+        const other = organization.locations[m.id] ?? m;
+        return m.id!==key && other.project===location.project && other.folder===location.folder && other.name===location.name;
+      })) throw new ArtifactError('conflict','Destination already contains that name');
+      if (input.location) organization.locations[key] = location;
       const isOverwrite = live; // overwriting a live entry; expired = fresh create
       if (!isOverwrite && (input.description === undefined || input.description === '')) {
         throw new ArtifactError('bad_request', 'description is required on create');
@@ -491,7 +567,7 @@ export class Store {
 
       const artifactRel = this.artifactPath(input.project, input.name);
       const sidecarRel = this.sidecarPath(input.project, input.name);
-      const touched = [artifactRel, sidecarRel];
+      const touched = [artifactRel, sidecarRel, ...(input.location ? ['.organization.json'] : [])];
       const abs = join(this.repoDir, artifactRel);
 
       // Tracks whether the staged file has been renamed into the tree yet, so
@@ -589,10 +665,14 @@ export class Store {
           size_bytes: sizeBytes,
           created_at: isOverwrite ? existing!.created_at : nowIso,
           updated_at: nowIso,
-          expires_at: new Date(t + input.ttl_days * 86_400_000).toISOString(),
-          git_origin: input.git_origin ?? null,
+          expires_at: input.expected_revision && existing ? existing.expires_at : new Date(t + input.ttl_days * 86_400_000).toISOString(),
+          git_origin: input.git_origin ?? (input.expected_revision ? existing?.git_origin ?? null : null),
         };
 
+        if (input.location) {
+          await writeFile(join(this.repoDir,'.organization.json.tmp'),JSON.stringify(organization,null,2)+'\n');
+          await rename(join(this.repoDir,'.organization.json.tmp'),join(this.repoDir,'.organization.json'));
+        }
         await this.writeSidecar(meta); // sidecar LAST — recovery marker
 
         await this.gitops.addAll(touched);
@@ -628,6 +708,7 @@ export class Store {
         if (bundleStaged && bundleClaimed) {
           await rename(bundleStaged.claimedPath, bundleStaged.binPath).catch(() => undefined);
         }
+        await rm(join(this.repoDir,'.organization.json.tmp'),{force:true}).catch(()=>undefined);
         await this.gitops.rollbackPaths(touched).catch(() => undefined);
         // A lost rename-claim race is bad_handle, not a server fault — surface
         // it unwrapped (renamed is false here, so nothing was moved back).

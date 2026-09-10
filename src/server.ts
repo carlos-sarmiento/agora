@@ -1,3 +1,5 @@
+import { Knowledge } from './knowledge.js';
+import { registerKnowledgeRoutes } from './routes/knowledge.js';
 // Hono app assembly + bearerAuth middleware. Mounts /mcp and /upload
 // (both bearer-guarded), the P4 web viewer/dashboard routes (routes/web.ts,
 // §5.10), and the P5 special routes + /healthz, which live in web.ts.
@@ -19,7 +21,7 @@ import { registerWebRoutes } from './routes/web.js';
 import { notFoundPage } from './templates/notfound.js';
 import { buildMcpServer, type McpDeps } from './mcp-tools.js';
 
-export type AppEnv = { Bindings: HttpBindings; Variables: { identity: string; uploadDigest?: string } };
+export type AppEnv = { Bindings: HttpBindings; Variables: { identity: string; human?: boolean; uploadDigest?: string } };
 
 export interface ServerDeps {
   config: Config;
@@ -36,6 +38,7 @@ export interface BuiltApp {
   app: Hono<AppEnv>;
   /** The sweeper — main.ts runs one boot sweep (step 4) then start()s. */
   sweeper: Sweeper;
+  knowledge: Knowledge;
 }
 
 /**
@@ -84,6 +87,26 @@ export function buildApp(deps: ServerDeps): BuiltApp {
   const { config, gitops, store, staging, repoDir, version, now } = deps;
   const app = new Hono<AppEnv>();
   const bearerAuth = makeBearerAuth(config);
+  const knowledge = new Knowledge(store, config);
+  app.use('*', async (c, next) => {
+    if (['/mcp','/upload','/grants/validate'].includes(c.req.path)) return next();
+    if (c.req.path === '/healthz' && config.browser_auth) return c.json({status:'ok'});
+    if (c.req.header('authorization')) return bearerAuth(c,next);
+    if (config.browser_auth) {
+      const peer = c.env?.incoming?.socket.remoteAddress?.replace(/^::ffff:/,'');
+      const user = c.req.header('x-forwarded-user');
+      if (!peer || !config.browser_auth.trusted_proxy_ips.includes(peer) || !user) return c.json({error:'unauthorized'},401);
+      c.set('identity',user);
+      c.set('human',true);
+    }
+    await next();
+    if (config.browser_auth && !['/','/library'].includes(c.req.path) && !c.req.path.startsWith('/assets/') && (/^(text\/html|image\/svg\+xml)(;|$)/.test(c.res.headers.get('content-type') ?? ''))) {
+      // Rich artifacts can execute scripts, but cannot inherit the library's
+      // authenticated origin and mutate the collection through browser APIs.
+      c.header('Content-Security-Policy', 'sandbox allow-scripts allow-downloads allow-forms allow-popups');
+    }
+    if (config.browser_auth) c.header('Cache-Control','private, no-store');
+  });
   app.post('/grants/validate', bodyLimit({ maxSize: 65536 }), async (c) => {
     if (!config.nebartva) return c.json({ valid: false }, 404);
     try { return c.json(validateGrant(config.nebartva, uniqueHeader(c, 'authorization'), await c.req.json())); }
@@ -94,12 +117,13 @@ export function buildApp(deps: ServerDeps): BuiltApp {
   });
   const sweeper = new Sweeper({ store, staging, now });
 
-  const mcpDeps: McpDeps = { config, store, staging, repoDir, now };
+  const mcpDeps: McpDeps = { config, store, staging, repoDir, now, knowledge };
   registerMcpRoutes(app, bearerAuth, (identity) => buildMcpServer(identity, mcpDeps, version));
   registerUploadRoute(app, bearerAuth, { config, staging, now });
 
   // Web viewer + dashboard, /healthz, and the special routes
   // (/favicon.ico, /robots.txt, bare /{project}) — all live in routes/web.ts.
+  registerKnowledgeRoutes(app, knowledge);
   registerWebRoutes(app, { store, gitops, staging, sweeper, repoDir, now });
 
   // Fallback 404 = the page (unknown route, no name segment, etc.).
@@ -107,5 +131,5 @@ export function buildApp(deps: ServerDeps): BuiltApp {
     c.header('Cache-Control', 'no-cache');
     return c.html(notFoundPage(), 404);
   });
-  return { app, sweeper };
+  return { app, sweeper, knowledge };
 }

@@ -1022,3 +1022,28 @@ html.dark .shiki span {
     display: none !important;
   }
 }
+
+/* A quiet library alongside Agora's artifact viewers. */
+.library { display:grid; grid-template-columns:240px minmax(0,1fr); gap:48px; max-width:1200px; margin:40px auto; padding:0 24px; }
+.library aside { border-right:1px solid #8885; padding-right:28px; }
+.library-label { font:11px monospace; letter-spacing:.16em; }
+.library h1 { font-family:Georgia,serif; font-size:36px; font-weight:normal; }
+.library nav { display:grid; gap:12px; margin:32px 0; }
+.library nav [aria-current] { font-weight:bold; text-decoration:underline; }
+.library-crumb { font-size:14px; margin-bottom:28px; }
+.library-search { display:flex; flex-wrap:wrap; gap:10px; margin-bottom:24px; }
+.library-search label { width:100%; }
+.library input { background:transparent; color:inherit; border:1px solid #8888; border-radius:4px; padding:10px; }
+.library-search input[type=search] { flex:1; min-width:180px; }
+.library button { padding:8px 14px; border:1px solid #8888; border-radius:4px; background:transparent; color:inherit; cursor:pointer; }
+.library button:hover { background:#8882; }
+.library-folders { display:grid; gap:12px; margin:24px 0; }
+.library-documents article { padding:22px 0; border-top:1px solid #8885; }
+.library-documents h2 { font-family:Georgia,serif; font-weight:normal; margin:8px 0; }
+.library-documents p { white-space:pre-wrap; overflow-wrap:anywhere; max-width:75ch; }
+.library-documents small { opacity:.7; }
+.library dialog { background:var(--bg,#fff); color:var(--text,#222); border:1px solid #8888; border-radius:8px; padding:28px; width:min(460px,90vw); }
+.library dialog::backdrop { background:#0007; }
+.library dialog label { display:grid; gap:6px; margin:16px 0; }
+.library dialog label[hidden] { display:none; }
+@media(max-width:700px) { .library { grid-template-columns:1fr; gap:16px; margin:20px auto; } .library aside { border-right:0; border-bottom:1px solid #8885; padding-bottom:20px; } .library nav { display:flex; flex-wrap:wrap; margin:16px 0; } }

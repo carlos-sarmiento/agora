@@ -16,3 +16,16 @@ git:
 agents:                             # ≥ 1 required
   - name: example-agent                # becomes agent identity
     token: plaintext-token-here     # ≥ 16 chars enforced
+
+# Production uses an OIDC provider at the reverse proxy. Trust only its socket IP,
+# never X-Forwarded-For. Omit this section for an unprotected local instance;
+# browser mutation controls are then disabled.
+# browser_auth:
+#   trusted_proxy_ips: [192.0.2.10]
+
+# Optional hybrid search. Merge the real api_key from your encrypted config.
+# Omit this section for full-text-only operation.
+# embeddings:
+#   base_url: https://llm.example.com/v1
+#   model: Qwen/Qwen3-Embedding-8B
+#   api_key: supplied-by-secret-overlay

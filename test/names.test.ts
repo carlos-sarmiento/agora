@@ -56,6 +56,7 @@ describe('validateName / validateProject', () => {
   // Every reserved project name (exact, exhaustive set D23) must be rejected as a project.
   const reserved = [
     'assets',
+    'library',
     'upload',
     'mcp',
     'healthz',

@@ -9,6 +9,7 @@
  */
 export const RESERVED_PROJECT_NAMES: ReadonlySet<string> = new Set([
   'assets',
+  'library',
   'upload',
   'mcp',
   'healthz',

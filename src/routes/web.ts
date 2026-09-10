@@ -309,6 +309,8 @@ async function serveViewer(
   now: number,
 ): Promise<Response> {
   const { project, name } = meta;
+  const location = (await store.organization()).locations[`${project}/${name}`];
+  if (location) meta = {...meta,display_name:location.name,display_path:[location.project,location.folder,location.name].filter(Boolean).join('/')};
   const abs = store.artifactAbs(project, name);
   if (!fileExists(abs)) return missingBacking(c, project, name);
 

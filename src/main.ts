@@ -61,7 +61,7 @@ async function main(): Promise<void> {
     now,
   });
 
-  const { app, sweeper } = buildApp({
+  const { app, sweeper, knowledge } = buildApp({
     config,
     gitops,
     store,
@@ -79,7 +79,9 @@ async function main(): Promise<void> {
 
   serve({ fetch: app.fetch, port: config.port }, (info) => {
     // Install the recurring sweep timer once the server is up.
-    sweeper.start(); // setInterval(sweep, 600_000).unref()
+    sweeper.start();
+    void knowledge.refresh().catch(() => process.stderr.write('Search indexing failed; will retry\n'));
+    setInterval(() => { void knowledge.refresh().catch(() => undefined); }, 30000).unref(); // setInterval(sweep, 600_000).unref()
     process.stdout.write(`artifacts listening on :${info.port}\n`);
   });
 }
