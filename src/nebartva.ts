@@ -11,7 +11,6 @@ export const NebartvaSchema = z.object({
   service_id: z.literal('agora'),
   service_token: z.string().min(32),
   validation_token: z.string().min(32),
-  agent_ids: z.array(z.string().min(1)).min(1),
   timeout_seconds: z.number().positive().max(30).default(5),
 }).strict();
 export type NebartvaConfig = z.infer<typeof NebartvaSchema>;
@@ -106,7 +105,7 @@ export async function authorize(config: NebartvaConfig, c: Context<AppEnv>, dige
     const inner = claims(outer.assertion);
     if (outer.version !== 'nebartva.request-attestation.v1' || outer.aud !== 'agora' ||
         inner.version !== 'nebartva.local-session.v1' || inner.aud !== 'nebartva-local-signer' ||
-        typeof inner.agent_id !== 'string' || !config.agent_ids.includes(inner.agent_id)) throw new Error('invalid actor');
+        typeof inner.agent_id !== 'string' || !inner.agent_id) throw new Error('invalid actor');
     return inner.agent_id;
   } catch { throw new AuthorizationError(401, 'Invalid Nebartva agent identity'); }
 }
@@ -117,7 +116,7 @@ export function validateGrant(config: NebartvaConfig, authorization: string | un
     throw new AuthorizationError(401, 'Invalid callback credential');
   }
   const request = z.object({
-    agent_id: z.string().refine((s) => config.agent_ids.includes(s)),
+    agent_id: z.string().min(1),
     session_fingerprint: z.string().min(1), type: z.literal('agora.access'),
     payload: z.object({ resource: z.literal('agora') }).strict(),
     requested: z.object({ scope: z.literal('agent'), standing: z.literal(true) }).strict(),
@@ -125,5 +124,5 @@ export function validateGrant(config: NebartvaConfig, authorization: string | un
   if (!request.success) return { valid: false };
   return { valid: true, canonical_type: 'agora.access', canonical_payload: { resource: 'agora' },
     requested_option: request.data.requested, approval_options: [],
-    display: { title: 'Agora access', summary: "Upload and publish artifacts using the agent's existing Agora permissions." } };
+    display: { title: 'Agora access', summary: "Access Agora artifacts and knowledge as the authenticated agent." } };
 }

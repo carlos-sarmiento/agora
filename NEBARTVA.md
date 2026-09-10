@@ -1,13 +1,16 @@
 # Nebartva access for Agora
 
-The optional `nebartva` configuration enables signed requests for the agents
-listed in `agent_ids`. Configure an HTTPS `authority_url`, this service's
+The optional `nebartva` configuration enables signed requests for any agent
+approved by the authority. Configure an HTTPS `authority_url`, this service's
 `service_id`, dedicated `service_token` and `validation_token` secrets, and
-`timeout_seconds` (default 5). Agent IDs must already exist in the service.
+`timeout_seconds` (default 5). Agora has no agent allowlist and does not require
+Nebartva agents to appear in its local bearer-credential registry.
 
-The service checks request attestations online and retains its existing
-per-agent permissions. Migrated agents cannot fall back to their old bearer
-credentials. Other agents retain bearer authentication.
+The service checks request attestations and grants online. The authenticated
+agent remains the owner of its artifacts. Separately configured bearer
+credentials retain their existing authentication path; remove obsolete tokens
+from configuration when migrating their owners to Nebartva. A signed request
+that fails authorization never falls back to bearer authentication.
 
 The POST `/grants/validate` callback requires the dedicated callback credential.
 It accepts only agent-scoped standing grants for `agora.access`,

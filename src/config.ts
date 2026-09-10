@@ -74,7 +74,6 @@ const ConfigSchema = z
     }).strict().optional(),
   })
   .strict()
-  .refine((c) => !c.nebartva || c.nebartva.agent_ids.every((id) => c.agents.some((a) => a.name === id)), { message: 'Nebartva agents must be registered' })
   // A default TTL above the max would make every default-TTL publish invalid.
   .refine((c) => c.default_ttl_days <= c.max_ttl_days, {
     path: ['default_ttl_days'],

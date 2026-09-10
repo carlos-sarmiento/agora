@@ -77,7 +77,7 @@ export function makeBearerAuth(config: Config): MiddlewareHandler<AppEnv> {
         matched = agent.name;
       }
     }
-    if (matched === null || config.nebartva?.agent_ids.includes(matched)) return c.json({ error: 'unauthorized' }, 401);
+    if (matched === null) return c.json({ error: 'unauthorized' }, 401);
     c.set('identity', matched);
     await next();
   };
