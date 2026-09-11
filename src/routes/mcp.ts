@@ -9,6 +9,7 @@ import { RESPONSE_ALREADY_SENT } from '@hono/node-server/utils/response';
 import type { HttpBindings } from '@hono/node-server';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { mcpSkillResponse } from '../mcp-skills.js';
 
 type Env = { Bindings: HttpBindings; Variables: { identity: string } };
 
@@ -35,6 +36,8 @@ export function registerMcpRoutes(
     } catch {
       return c.json({ jsonrpc: '2.0', error: { code: -32700, message: 'Parse error' }, id: null }, 400);
     }
+    const skillResponse = mcpSkillResponse(body);
+    if (skillResponse !== undefined) return c.json(skillResponse);
     const server = buildServer(c.get('identity')); // fresh per request
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,

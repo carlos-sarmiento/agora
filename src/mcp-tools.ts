@@ -1,5 +1,6 @@
 import { registerKnowledgeTools } from './knowledge-tools.js';
 import { Knowledge } from './knowledge.js';
+import { advertiseMcpSkills } from './mcp-skills.js';
 // Agora's artifact and gallery MCP tools. Per the validation split, the zod
 // shapes declare TYPES only (everything but project/name optional); the
 // handlers do ALL domain validation and return machine-parseable errors.
@@ -137,6 +138,7 @@ function fromArtifactError(e: ArtifactError): ToolResult {
 export function buildMcpServer(identity: string, deps: McpDeps, version: string): McpServer {
   const { config, store, staging, repoDir, now } = deps;
   const server = new McpServer({ name: 'agora', version });
+  advertiseMcpSkills(server);
   if (deps.knowledge) registerKnowledgeTools(server, deps.knowledge, identity);
 
   // ---- publish_artifact ---------------------------------------------------

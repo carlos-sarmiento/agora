@@ -57,7 +57,13 @@ export function isMcpDiscovery(method: string, path: string, body: Uint8Array): 
   try {
     const rpc = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body));
     return rpc !== null && typeof rpc === 'object' && !Array.isArray(rpc) && rpc.jsonrpc === '2.0'
-      && ['initialize', 'tools/list', 'ping', 'notifications/initialized'].includes(rpc.method)
+      && (
+        ['initialize', 'tools/list', 'skills/list', 'ping', 'notifications/initialized'].includes(rpc.method)
+        || (rpc.method === 'resources/read'
+          && rpc.params !== null && typeof rpc.params === 'object'
+          && typeof (rpc.params as { uri?: unknown }).uri === 'string'
+          && (rpc.params as { uri: string }).uri.startsWith('skill://'))
+      )
       && Object.keys(rpc).every(key => ['jsonrpc', 'id', 'method', 'params'].includes(key))
       && (rpc.params === undefined || (rpc.params !== null && typeof rpc.params === 'object' && !Array.isArray(rpc.params)));
   } catch { return false; }

@@ -8,7 +8,6 @@ dist
 test
 scripts
 docs
-skill
 README.md
 docker-compose.example.yaml
 config.example.yaml

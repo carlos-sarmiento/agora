@@ -29,6 +29,7 @@ ENV NODE_ENV=production
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 COPY --from=build /app/dist ./dist
+COPY skill ./skill
 COPY public ./public
 COPY --from=kalip-init /usr/local/bin/kalip-init /usr/local/bin/kalip-init
 COPY --chmod=0755 containers/entrypoint.sh /usr/local/bin/agora-entrypoint

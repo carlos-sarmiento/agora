@@ -165,6 +165,9 @@ describe('P2 gate — MCP endpoint + tools (real serve, port 0)', () => {
     });
     expect(init.status).toBe(200);
     expect(init.json.result.protocolVersion).toBeDefined();
+    expect(init.json.result.capabilities.extensions).toEqual({
+      'io.modelcontextprotocol/skills': {},
+    });
 
     const list = await mcp(ctx.base, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
     const names = (list.json.result.tools as { name: string }[]).map((t) => t.name).sort();
@@ -182,6 +185,28 @@ describe('P2 gate — MCP endpoint + tools (real serve, port 0)', () => {
         'update_expiry',
       ].sort(),
     );
+  });
+
+  it('serves the Agora skill with a verified complete manifest', async () => {
+    const listed = await mcp(ctx.base, {
+      jsonrpc: '2.0', id: 1, method: 'skills/list', params: {},
+    });
+    const skill = listed.json.result.skills[0] as {
+      uri: string;
+      frontmatter: { name: string };
+      resources: { digest: string; size: number }[];
+    };
+    expect(listed.json.result.resultType).toBe('complete');
+    expect(skill.frontmatter.name).toBe('agora');
+    const read = await mcp(ctx.base, {
+      jsonrpc: '2.0', id: 2, method: 'resources/read', params: { uri: skill.uri },
+    });
+    const bytes = Buffer.from(read.json.result.contents[0].text as string);
+    expect(skill.resources[0]).toEqual({
+      uri: skill.uri,
+      digest: `sha256:${createHash('sha256').update(bytes).digest('hex')}`,
+      size: bytes.byteLength,
+    });
   });
 
   it('wrong bearer ⇒ 401 {"error":"unauthorized"}', async () => {
