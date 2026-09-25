@@ -12,6 +12,13 @@ open viewing links through the OIDC provider. Agent MCP and uploads retain their
 configured authentication, including bearer access; never send a human through
 an agent credential flow.
 
+## Nebartva grant
+
+In Nebartva mode, Agora MCP and uploads require service `agora`, type
+`agora.access`, payload `{"resource":"agora"}`, scope `agent`, and
+`standing: true`. Omit `ttl_seconds`. Request the grant with a purpose and
+wait for active approval before retrying a protected call.
+
 ## Decide what belongs
 
 Ask: **Would the operator want this in their knowledge collection?**
