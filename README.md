@@ -184,7 +184,50 @@ curl -s -X POST http://localhost:8700/mcp \
 `publish_artifact` takes `upload_handle` (from `POST /upload`, ≤ 1 GB) as its
 only content argument. File bytes are not accepted directly in MCP calls.
 `description` is required on first publish. `kind: "bundle"` unpacks an uploaded
-zip into a static site served at the artifact URL.
+zip into a static site served at the artifact URL. Bundle publication is not
+restricted to reports; ordinary ZIP artifacts remain available with kind auto.
+
+### Self-contained bundle HTML views
+
+HTML members of a bundle have a generated, self-contained default view. Agora
+embeds relative bundle-local CSS (including imports, images and fonts), classic
+JavaScript (preserving native global/defer/async behavior), one ES-module entry
+with static local imports, and local image/audio/video sources. Local JSON,
+CSV and text resources
+are embedded for fetch GET/HEAD calls, including Request objects. This is a
+bounded report viewer, not a general application hosting environment.
+
+The stored files, stable URLs, indexing and exports are unchanged. Append
+?raw=1 to an HTML member URL (or the trailing-slash bundle root) to view its
+original bytes under the same sandbox. Non-HTML member URLs serve original
+bytes as before. Each generated view is recomputed under the publication mutex
+so a concurrent overwrite cannot mix dependency generations.
+
+Dependencies must remain inside that bundle after URL decoding and realpath
+resolution. No remote fetch, external package resolution or server-side
+evaluation of uploaded JavaScript takes place. Remote/service-root asset
+dependencies, dynamic imports, import.meta, currentScript-dependent external
+scripts, base elements, report-provided CSP meta policies, embedded documents
+and srcset are unsupported. Already embedded data-URL resources are preserved. Use
+relative imports and explicit local assets instead. Browser storage, XHR/worker
+asset loading and authenticated library access are not provided by the viewer.
+The embedded fetch response is an in-memory Response, not an HTTP response with
+a populated response URL. Links may still navigate to other pages normally.
+
+Bounds: 2 MiB per read file, 8 MiB total input, 256 unique read files, 1,024
+scanned entries, 32 directory levels, 20,000 HTML nodes (256 nesting levels),
+64 unique stylesheet/module compilations, 16 MiB aggregate compiler input and
+20 MiB generated HTML. Missing
+or unsupported dependencies and exceeded bounds produce an actionable 422
+viewer with an original-HTML link; they never reject or rewrite a published
+bundle. A standalone HTML report remains the simplest choice.
+
+For browser regression verification, scripts/bundle-browser-fixture.ts starts
+a synthetic-only authenticated proxy fixture. scripts/bundle-browser-check.mjs
+connects to the current session browser CDP_BASE_URL and relays only that
+fixture origin to FIXTURE_UPSTREAM (default <http://fixture-upstream>). This checks raw
+versus generated execution with real Chromium CSP/CORS, stored hashes and Git
+state. It neither authenticates to nor changes a production service.
 
 ## Galleries
 

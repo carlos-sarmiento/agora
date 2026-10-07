@@ -103,11 +103,26 @@ A handle is single-use and consumed only after successful publication. Files
 are permanent unless the server explicitly enables content expiration. Do not
 set expiry for durable knowledge without a reason from the task.
 
-A single HTML report can be uploaded directly. For a multi-file static site,
-zip `index.html` and its assets and publish with `kind: "bundle"`. Keep bundled
-assets relative to the report. HTML artifacts run in a sandbox when human
-protection is enabled; they must not depend on access to Agora's authenticated
-library API or browser storage.
+A single HTML report can be uploaded directly and remains the simplest option.
+For a multi-file static site, zip `index.html` and its assets and publish with
+`kind: "bundle"`; ordinary bundles are supported, not banned. Keep assets and
+module imports relative and inside that bundle. HTML bundle members have a
+bounded self-contained view embedding local CSS, one static module entry,
+classic scripts, images/fonts/media and local JSON/CSV/text fetch GET/HEAD data.
+Original files and URLs remain unchanged; `?raw=1` on an HTML member or the
+trailing-slash root serves original HTML under the same sandbox.
+
+Remote/service-root dependencies, external packages, dynamic imports,
+`import.meta`, URL-dependent `currentScript`, `base`, embedded documents and
+`srcset` and report-provided CSP meta policies are unsupported in generated
+views. Existing data-URL dependencies are preserved. Renderer failures show an
+actionable 422 viewer and raw link, never a publication ban. Use a standalone
+report or adapt those dependencies; do not relax authentication or the sandbox.
+Limits include 2 MiB per file, 8 MiB input, 256 files and 20 MiB generated HTML;
+the README specifies additional complexity bounds. Browser storage, XHR/worker
+asset loading and authenticated library APIs remain unavailable. The generated
+fetch Response has no populated response URL. ZIP downloads with `kind: "auto"`
+and standalone HTML keep their existing behavior.
 
 Gallery images are owned by their gallery. Use `manage_gallery` for changes to
 them rather than the independent artifact overwrite/delete tools.

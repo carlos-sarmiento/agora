@@ -26,6 +26,8 @@ import { markdownPage } from '../templates/markdown.js';
 import { codePage } from '../templates/code.js';
 import { mediaPage } from '../templates/media.js';
 import { galleryPage } from '../templates/gallery.js';
+import { esc } from '../templates/layout.js';
+import { BundleRenderError, renderBundleHtml } from '../bundle-render.js';
 
 /** Code-viewer extensions and the 512 KB threshold. */
 const CODE_VIEW_EXTS: ReadonlySet<string> = new Set(['txt', 'json', 'csv', 'js', 'css']);
@@ -242,9 +244,43 @@ export function registerWebRoutes(app: Hono<AppEnv>, deps: WebDeps): void {
     if (abs !== artifactDir && !abs.startsWith(artifactDir + sep)) return notFound(c);
     if (!existsSync(abs) || !statSync(abs).isFile()) return notFound(c);
 
-    // Subpath names matched verbatim, case-sensitively. Bundle files are
-    // always raw, inline, no wrapper. D28 MIME by the subpath extension.
-    c.set('rawArtifact', true);
+    // Preserve the original members and their URLs. HTML viewing embeds only
+    // bundle-local dependencies so scripts can work in the opaque-origin CSP
+    // sandbox without cross-origin asset/data requests. ?raw=1 retains the
+    // original representation; all non-HTML members still stream unchanged.
+    c.set("rawArtifact", true);
+    if (extOf(rel) === "html" && c.req.query("raw") !== "1") {
+      try {
+        // Take a consistent generation under the same mutex as publication.
+        // No persistent generated cache: every view reflects the current files,
+        // and a concurrent overwrite cannot mix old and new dependencies.
+        const rendered = await gitops.withMutex(async () => {
+          if (store.get(project, name)?.kind !== "bundle" || !fileExists(abs))
+            return null;
+          return renderBundleHtml({ rootDir: artifactDir, entryPath: rel });
+        });
+        if (rendered === null) return notFound(c);
+        c.header(
+          "Content-Disposition",
+          `inline; filename="${cdFilename(basename(rel))}"`,
+        );
+        c.header("Cache-Control", "no-cache");
+        return c.body(rendered.html, 200, { 'Content-Type': mimeFor('html') });
+      } catch (error) {
+        const message =
+          error instanceof BundleRenderError
+            ? error.message
+            : "The bundle could not be rendered safely. Its original files are unchanged.";
+        if (!(error instanceof BundleRenderError))
+          console.error("bundle rendering failed", error);
+        const rawUrl = `${c.req.path}?raw=1`;
+        c.header("Cache-Control", "no-cache");
+        return c.html(
+          `<!doctype html><html lang="en"><meta charset="utf-8"><title>Bundle rendering unavailable</title><h1>Bundle rendering unavailable</h1><p>${esc(message)}</p><p>Use bundle-local CSS, JavaScript and data, or publish a self-contained HTML report. Browser storage and authenticated library APIs remain unavailable in the sandbox.</p><p><a href="${esc(rawUrl)}">View original HTML</a> (the original may have the same browser restrictions).</p></html>`,
+          422,
+        );
+      }
+    }
     c.header('Content-Type', mimeFor(extOf(rel)));
     c.header('Content-Disposition', `inline; filename="${cdFilename(basename(rel))}"`);
     c.header('Cache-Control', 'no-cache');
