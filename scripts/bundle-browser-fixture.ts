@@ -1,6 +1,7 @@
 // Temporary synthetic browser preview, never a production deployment entrypoint.
 import { startBundleFixture } from "../test/bundle-fixture.js";
 const fixture = await startBundleFixture({
+  faviconAuthTrap: true,
   port: Number(process.env.PORT ?? 8700),
   host: "0.0.0.0",
   publicUrl:

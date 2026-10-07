@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import {
   renderBundleHtml,
   BUNDLE_RENDER_LIMITS,
+  EMBEDDED_BUNDLE_FAVICON,
 } from "../src/bundle-render.js";
 let parent: string, root: string;
 beforeEach(async () => {
@@ -33,6 +34,60 @@ async function page(html: string) {
   return renderBundleHtml({ rootDir: root, entryPath: "index.html" });
 }
 describe("bounded self-contained bundle views", () => {
+  it("declares an embedded favicon when the report has none", async () => {
+    const original = "<p>Report content</p>";
+    const { html } = await page(original);
+    expect(html).toContain(`rel="icon" href="${EMBEDDED_BUNDLE_FAVICON}"`);
+    expect(await readFile(join(root, "index.html"), "utf8")).toBe(original);
+  });
+  it.each([
+    "/favicon.ico",
+    "../favicon.ico",
+    "https://example.org/favicon.ico",
+    "missing.ico",
+    "#icon",
+    "",
+  ])("does not fail the report for optional icon %s", async (href) => {
+    const { html } = await page(
+      `<link rel="icon" href="${href}"><p>Report content</p>`,
+    );
+    expect(html).toContain("Report content");
+    expect(html).toContain(`href="${EMBEDDED_BUNDLE_FAVICON}"`);
+    expect(html).not.toContain(`href="${href}"`);
+  });
+  it("keeps icon file limits and symlink containment mandatory", async () => {
+    await file("large.ico", Buffer.alloc(BUNDLE_RENDER_LIMITS.fileBytes + 1));
+    await expect(page('<link rel="icon" href="large.ico">')).rejects.toThrow(
+      /limit/,
+    );
+    await writeFile(
+      join(parent, "outside.svg"),
+      '<svg xmlns="http://www.w3.org/2000/svg"/>',
+    );
+    await symlink(join(parent, "outside.svg"), join(root, "linked.svg"));
+    await expect(page('<link rel="icon" href="linked.svg">')).rejects.toThrow(
+      /outside|Symlink/,
+    );
+  });
+  it("keeps a fallback when icon metadata was removed as a resource hint", async () => {
+    const { html } = await page(
+      '<link rel="preload icon" href="/favicon.ico"><p>Report</p>',
+    );
+    expect(html).toContain(`rel="icon" href="${EMBEDDED_BUNDLE_FAVICON}"`);
+  });
+  it("retains valid local and already embedded icons", async () => {
+    const uploadedIcon = `<svg xmlns="http://www.w3.org/2000/svg"><rect width="16" height="16" fill="rebeccapurple"/></svg>`;
+    await file("icon.svg", uploadedIcon);
+    const { html } = await page(
+      `<link rel="icon" href="icon.svg"><link rel="apple-touch-icon" href="data:image/png;base64,aGVsbG8=">`,
+    );
+    const uploadedHref =
+      "data:image/svg+xml;base64," +
+      Buffer.from(uploadedIcon).toString("base64");
+    expect(uploadedHref).not.toBe(EMBEDDED_BUNDLE_FAVICON);
+    expect(html).toContain(`rel="icon" href="${uploadedHref}"`);
+    expect(html).toContain("data:image/png;base64,aGVsbG8=");
+  });
   it("embeds CSS imports, images, fonts, classic scripts, modules and JSON without modifying originals", async () => {
     await file(
       "assets/site.css",

@@ -23,6 +23,14 @@ export class BundleRenderError extends Error {
     this.name = "BundleRenderError";
   }
 }
+// A valid embedded icon prevents the browser UI from probing /favicon.ico
+// without the opaque-origin report's authentication context. No auth exception.
+export const EMBEDDED_BUNDLE_FAVICON =
+  "data:image/svg+xml;base64," +
+  Buffer.from(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"></svg>',
+  ).toString("base64");
+class MissingBundleFileError extends BundleRenderError {}
 export const BUNDLE_RENDER_LIMITS = {
   fileBytes: 2 * 1024 * 1024,
   inputBytes: 8 * 1024 * 1024,
@@ -69,7 +77,15 @@ export async function renderBundleHtml(input: {
     let canonical: string;
     try {
       canonical = await realpath(path);
-    } catch {
+    } catch (error) {
+      if (
+        ["ENOENT", "ENOTDIR"].includes(
+          (error as NodeJS.ErrnoException).code ?? "",
+        )
+      )
+        throw new MissingBundleFileError(
+          "A required bundle-local file is missing.",
+        );
       throw new BundleRenderError("A required bundle-local file is missing.");
     }
     if (!within(canonical))
@@ -460,8 +476,41 @@ export async function renderBundleHtml(input: {
         const parent = e.parentNode;
         if (parent && "childNodes" in parent)
           parent.childNodes = parent.childNodes.filter((n) => n !== e);
-      } else if (rel.includes("icon") && href)
-        set(e, "href", await media(href));
+      } else if (
+        rel.some((value) =>
+          [
+            "icon",
+            "apple-touch-icon",
+            "apple-touch-icon-precomposed",
+            "mask-icon",
+          ].includes(value),
+        )
+      ) {
+        // Icons are cosmetic. Never fetch an app/remote icon or make its absence
+        // fatal. Valid contained images retain normal embedding and hard limits.
+        let icon = EMBEDDED_BUNDLE_FAVICON;
+        let path: string | undefined;
+        if (href && !href.startsWith("#")) {
+          try {
+            path = local(href, entry);
+          } catch (error) {
+            if (!(error instanceof BundleRenderError)) throw error;
+          }
+        }
+        if (path) {
+          const type = mimeFor(extname(path).slice(1));
+          if (type.startsWith("image/")) {
+            try {
+              icon = encoded(await load(path), type);
+            } catch (error) {
+              if (!(error instanceof MissingBundleFileError)) throw error;
+            }
+          }
+        }
+        set(e, "href", icon);
+        remove(e, "crossorigin");
+        remove(e, "integrity");
+      }
     }
     if (e.tagName === "style" && /url\s*\(|@import\b/i.test(text(e)))
       setText(
@@ -556,6 +605,21 @@ window.fetch = function(resource, init) {
   };
   setText(script, shim);
   head.childNodes.unshift(script);
+  // Always keep a valid embedded fallback candidate in the actual head.
+  // Removed resource hints or malformed icon metadata must not revive the
+  // browser-UI probe to authenticated /favicon.ico. Later valid icons remain.
+  const icon: Element = {
+    nodeName: "link",
+    tagName: "link",
+    namespaceURI: head.namespaceURI,
+    attrs: [
+      { name: "rel", value: "icon" },
+      { name: "href", value: EMBEDDED_BUNDLE_FAVICON },
+    ],
+    childNodes: [],
+    parentNode: head,
+  };
+  head.childNodes.unshift(icon);
   const html = serialize(document);
   if (Buffer.byteLength(html) > BUNDLE_RENDER_LIMITS.outputBytes)
     throw new BundleRenderError(

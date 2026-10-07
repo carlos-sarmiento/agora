@@ -197,6 +197,12 @@ CSV and text resources
 are embedded for fetch GET/HEAD calls, including Request objects. This is a
 bounded report viewer, not a general application hosting environment.
 
+Generated and error views declare an embedded favicon, avoiding browser-UI
+requests to the authenticated app-level favicon. Valid bundle-local and data-URL
+icons are preserved. Missing, remote and service-root icon references use a
+neutral embedded fallback; icon file limits and containment checks still apply.
+Stored originals and the app-level favicon route are unchanged.
+
 The stored files, stable URLs, indexing and exports are unchanged. Append
 ?raw=1 to an HTML member URL (or the trailing-slash bundle root) to view its
 original bytes under the same sandbox. Non-HTML member URLs serve original

@@ -47,11 +47,35 @@ describe("authenticated generated bundle views", () => {
     expect(r.status).toBe(422);
     const html = await r.text();
     expect(html).toContain("Bundle rendering unavailable");
+    expect(html).toMatch(/rel="icon" href="data:image\/svg\+xml;base64,/);
     expect(html).toContain("?raw=1");
     expect(r.headers.get("content-security-policy")).toContain("sandbox");
     const raw = await fetch(f.base + "/fixture/unsupported/index.html?raw=1");
     expect(raw.status).toBe(200);
     expect(await raw.text()).toContain("https://example.org/remote.js");
+  });
+  it("renders cosmetic service-root icons without changing raw bytes or the app icon route", async () => {
+    const original = Buffer.from(
+      '<link rel="icon" href="/favicon.ico"><p>Actual report</p>',
+    );
+    await f.publish({ "index.html": original }, "icon-report");
+    const r = await fetch(f.base + "/fixture/icon-report/");
+    expect(r.status).toBe(200);
+    expect(await r.text()).toMatch(
+      /rel="icon" href="data:image\/svg\+xml;base64,/,
+    );
+    expect(
+      Buffer.from(
+        await (
+          await fetch(f.base + "/fixture/icon-report/index.html?raw=1")
+        ).arrayBuffer(),
+      ),
+    ).toEqual(original);
+    const appIcon = await fetch(f.base + "/favicon.ico", {
+      redirect: "manual",
+    });
+    expect(appIcon.status).toBe(302);
+    expect(appIcon.headers.get("location")).toBe("/assets/favicon.svg");
   });
   it("does not reuse stale generated output after a bundle overwrite", async () => {
     const before = await (await fetch(f.base + "/fixture/report/")).text();

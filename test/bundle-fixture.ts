@@ -17,7 +17,12 @@ import { DEFAULT_ALLOWED_EXTENSIONS } from "../src/names.js";
 import type { Config } from "../src/config.js";
 
 export async function startBundleFixture(
-  opts: { port?: number; host?: string; publicUrl?: string } = {},
+  opts: {
+    port?: number;
+    host?: string;
+    publicUrl?: string;
+    faviconAuthTrap?: boolean;
+  } = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), "agora-bundle-browser-")),
     repoDir = join(root, "repo");
@@ -138,6 +143,20 @@ document.fonts.load('16px Fixture').then(f=>{document.getElementById('font').tex
     },
     "unsupported",
   );
+  if (opts.faviconAuthTrap) {
+    await publish(
+      {
+        "index.html": Buffer.from(
+          '<link rel="icon" href="/favicon.ico?control=1"><p id="icon-control">Icon control</p>',
+        ),
+      },
+      "icon-control",
+    );
+    await publish(
+      { "index.html": Buffer.from('<p id="icon-control">Icon control</p>') },
+      "icon-implicit",
+    );
+  }
   const app = buildApp({
     config,
     gitops,
@@ -182,6 +201,28 @@ document.fonts.load('16px Fixture').then(f=>{document.getElementById('font').tex
       if (req.url === "/fixture/state") {
         res.setHeader("Content-Type", "application/json");
         res.end(JSON.stringify(await snapshot()));
+        return;
+      }
+      const path = new URL(req.url ?? "/", "http://fixture.local").pathname;
+      if (
+        opts.faviconAuthTrap &&
+        [
+          "/favicon.ico",
+          "/fixture/auth-signin",
+          "/fixture/auth-portal",
+        ].includes(path)
+      ) {
+        const status = path === "/fixture/auth-portal" ? 401 : 303;
+        requests.push({ path, method: req.method ?? "GET", status });
+        res.statusCode = status;
+        if (status === 303)
+          res.setHeader(
+            "Location",
+            path === "/favicon.ico"
+              ? "/fixture/auth-signin"
+              : "/fixture/auth-portal",
+          );
+        res.end("Synthetic unauthenticated icon challenge");
         return;
       }
       const chunks: Buffer[] = [];

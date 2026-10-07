@@ -19,6 +19,7 @@ await new Promise((resolve, reject) => {
 let seq = 0;
 const waiting = new Map();
 const errors = [];
+const browserRequests = [];
 const pending = new Set();
 function call(method, params = {}) {
   return new Promise((resolve, reject) => {
@@ -119,6 +120,13 @@ socket.addEventListener("message", (event) => {
     clearTimeout(item.timeout);
     if (msg.error) item.reject(new Error(msg.error.message));
     else item.resolve(msg.result);
+  } else if (msg.method === "Network.requestWillBeSent") {
+    const u = new URL(msg.params.request.url);
+    browserRequests.push({
+      host: u.hostname,
+      path: u.pathname,
+      type: msg.params.type,
+    });
   } else if (msg.method === "Fetch.requestPaused") {
     const task = intercept(msg.params).catch((e) => {
       errors.push(e.message);
@@ -152,9 +160,51 @@ async function view(path) {
 }
 try {
   await call("Page.enable");
+  await call("Network.enable");
+  await call("Network.setCacheDisabled", { cacheDisabled: true });
   await call("Fetch.enable", {
     patterns: [{ urlPattern: origin + "/*", requestStage: "Request" }],
   });
+  const readiness = await relay("/fixture/state");
+  assert.equal(
+    readiness.status,
+    200,
+    "Synthetic fixture must be ready before browser navigation",
+  );
+  await readiness.json();
+  async function iconView(path) {
+    const start = browserRequests.length;
+    await call("Page.navigate", { url: origin + path });
+    await evaluate(
+      `new Promise((resolve,reject)=>{const start=Date.now();const t=setInterval(()=>{if(document.getElementById("icon-control")&&document.readyState==="complete"){clearInterval(t);setTimeout(resolve,1200);}else if(Date.now()-start>8000){clearInterval(t);reject(new Error("Icon control failed"));}},25);})`,
+    );
+    return browserRequests.slice(start);
+  }
+  const rawIconRequests = await iconView(
+    "/fixture/icon-control/index.html?raw=1",
+  );
+  assert.ok(
+    rawIconRequests.some((r) => r.path === "/favicon.ico"),
+    "Raw root icon must reproduce browser-UI request",
+  );
+  assert.ok(
+    rawIconRequests.some((r) => r.path === "/fixture/auth-signin"),
+    "Control must enter synthetic auth redirect chain",
+  );
+  for (const path of ["/fixture/icon-control/", "/fixture/icon-implicit/"]) {
+    const requests = await iconView(path);
+    assert.ok(
+      !requests.some(
+        (r) => r.path === "/favicon.ico" || r.path.startsWith("/fixture/auth-"),
+      ),
+      "Generated icon must never request the authenticated favicon or portal",
+    );
+    assert.ok(
+      await evaluate(
+        `document.querySelector('link[rel="icon"]').href.startsWith('data:image/')`,
+      ),
+    );
+  }
   const before = await (await relay("/fixture/state")).json();
   const raw = await view("/fixture/report/index.html?raw=1");
   assert.match(raw.statuses.data, /data failed/);
@@ -201,6 +251,8 @@ try {
           "Session CDP request relay to synthetic fixture only (public gateway unavailable)",
         raw,
         rendered,
+        rawIconAuthChain: rawIconRequests,
+        generatedFaviconsStayEmbedded: true,
         storedBytesUnchanged: true,
         gitHeadUnchanged: true,
         libraryMutationDenied: true,

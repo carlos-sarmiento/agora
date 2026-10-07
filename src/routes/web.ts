@@ -27,7 +27,7 @@ import { codePage } from '../templates/code.js';
 import { mediaPage } from '../templates/media.js';
 import { galleryPage } from '../templates/gallery.js';
 import { esc } from '../templates/layout.js';
-import { BundleRenderError, renderBundleHtml } from '../bundle-render.js';
+import { BundleRenderError, EMBEDDED_BUNDLE_FAVICON, renderBundleHtml } from '../bundle-render.js';
 
 /** Code-viewer extensions and the 512 KB threshold. */
 const CODE_VIEW_EXTS: ReadonlySet<string> = new Set(['txt', 'json', 'csv', 'js', 'css']);
@@ -276,7 +276,7 @@ export function registerWebRoutes(app: Hono<AppEnv>, deps: WebDeps): void {
         const rawUrl = `${c.req.path}?raw=1`;
         c.header("Cache-Control", "no-cache");
         return c.html(
-          `<!doctype html><html lang="en"><meta charset="utf-8"><title>Bundle rendering unavailable</title><h1>Bundle rendering unavailable</h1><p>${esc(message)}</p><p>Use bundle-local CSS, JavaScript and data, or publish a self-contained HTML report. Browser storage and authenticated library APIs remain unavailable in the sandbox.</p><p><a href="${esc(rawUrl)}">View original HTML</a> (the original may have the same browser restrictions).</p></html>`,
+          `<!doctype html><html lang="en"><meta charset="utf-8"><title>Bundle rendering unavailable</title><link rel="icon" href="${EMBEDDED_BUNDLE_FAVICON}"><h1>Bundle rendering unavailable</h1><p>${esc(message)}</p><p>Use bundle-local CSS, JavaScript and data, or publish a self-contained HTML report. Browser storage and authenticated library APIs remain unavailable in the sandbox.</p><p><a href="${esc(rawUrl)}">View original HTML</a> (the original may have the same browser restrictions).</p></html>`,
           422,
         );
       }
