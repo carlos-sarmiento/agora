@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { organizationSchema, type Organization, type Location } from './organization.js';
+import { filterAdditionalProjects, organizationSchema, type Organization, type Location } from './organization.js';
 // Artifact store: in-memory index over sidecars, publish / remove /
 // updateExpiry / sweep — every mutation inside the gitops mutex. The
 // sidecar is written LAST during publish: it is the crash-recovery marker
@@ -9,7 +9,7 @@ import { existsSync } from 'node:fs';
 import { link, mkdir, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { GitOps } from './gitops.js';
-import { extOf, isAllowed, mimeFor } from './names.js';
+import { extOf, isAllowed, mimeFor, validateProject } from './names.js';
 import type { Config } from './config.js';
 import { extractBundle, isZipMagic, ZipError } from './zip.js';
 import type {
@@ -272,6 +272,62 @@ export class Store {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { locations: {}, folders: [] };
       throw error;
     }
+  }
+
+  /** Project existence comes from live primary locations or explicit folders. */
+  projectNames(org: Organization): ReadonlySet<string> {
+    const items = [
+      ...this.list().map((meta) => ({id: meta.project + '/' + meta.name, project: meta.project})),
+      ...this.listGalleries().map((meta) => ({id: meta.project + '/gallery/' + meta.name, project: meta.project})),
+    ];
+    return new Set([
+      ...items.map((item) => org.locations[item.id]?.project ?? item.project),
+      ...org.folders.map((folder) => folder.project),
+    ]);
+  }
+
+  /** Public projection only; never feed this copy into a sidecar mutation. */
+  async responseMetadata<T extends ArtifactMeta | GalleryMeta>(meta: T, known?: ReadonlySet<string>) {
+    known ??= this.projectNames(await this.organization());
+    return {
+      ...meta,
+      additional_projects: meta.additional_projects === undefined ? undefined :
+        filterAdditionalProjects(meta.additional_projects, known).projects,
+    };
+  }
+
+  /** Memberships live in each item's backed-up sidecar, not in the search index. */
+  setProjects(id: string, projects: string[], identity: string): Promise<void> {
+    return this.gitops.withMutex(async () => {
+      const org = await this.organization();
+      const [project, part, galleryName, extra] = id.split('/');
+      const gallery = part === 'gallery' && galleryName && !extra
+        ? this.getGallery(project!, galleryName) : undefined;
+      const artifact = part !== 'gallery' && !galleryName
+        ? this.get(project!, part!) : undefined;
+      const meta = gallery || artifact;
+      if (!meta) throw new ArtifactError('not_found', 'Document not found');
+      const known = this.projectNames(org);
+      if (projects.length > 100 || projects.some((name) => !validateProject(name) || !known.has(name)))
+        throw new ArtifactError('bad_request', 'Every project must already exist in Agora');
+      const main = org.locations[id]?.project ?? meta.project;
+      const additional = [...new Set(projects)].filter((name) => name !== main);
+      if (JSON.stringify(meta.additional_projects === undefined ? [] : meta.additional_projects) === JSON.stringify(additional)) return;
+      const updated = { ...meta, additional_projects: additional, updated_at: new Date(this.now()).toISOString() };
+      const path = gallery ? this.gallerySidecarPath(meta.project, meta.name) : this.sidecarPath(meta.project, meta.name);
+      try {
+        if (gallery) await this.writeGallerySidecar(updated as GalleryMeta);
+        else await this.writeSidecar(updated as ArtifactMeta);
+        await this.gitops.addAll([path]);
+        await this.gitops.commit('projects: ' + id + ' by ' + identity);
+      } catch (error) {
+        await this.gitops.rollbackPaths([path]);
+        throw error;
+      }
+      if (gallery) this.galleryIndex.set(this.key(meta.project, meta.name), updated as GalleryMeta);
+      else this.index.set(this.key(meta.project, meta.name), updated as ArtifactMeta);
+      this.gitops.schedulePush();
+    });
   }
 
   organize(change: (org: Organization) => void, identity: string): Promise<Organization> {
@@ -654,6 +710,7 @@ export class Store {
         }
 
         meta = {
+          additional_projects: isOverwrite ? existing?.additional_projects : undefined,
           schema: 1,
           project: input.project,
           name: input.name,
@@ -1376,6 +1433,17 @@ export class Store {
             this.sidecarPath(artifact.project, artifact.name),
           );
           this.index.delete(this.key(artifact.project, artifact.name));
+        }
+      }
+
+      // Validate secondary references for diagnostics, but retain their raw value
+      // in memory: unrelated writes must round-trip dormant memberships too.
+      const known = this.projectNames(await this.organization());
+      for (const meta of [...this.index.values(), ...this.galleryIndex.values()]) {
+        if (meta.additional_projects === undefined) continue;
+        const filtered = filterAdditionalProjects(meta.additional_projects, known);
+        if (filtered.discarded) {
+          console.warn('index rebuild: ignored invalid or missing additional project memberships');
         }
       }
 

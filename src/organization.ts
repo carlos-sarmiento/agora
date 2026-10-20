@@ -1,6 +1,18 @@
 import { z } from 'zod';
 import { validateName, validateProject } from './names.js';
 
+/** Secondary metadata must never hide otherwise valid content. */
+export function filterAdditionalProjects(value: unknown, known?: ReadonlySet<string>) {
+  const values: unknown[] = Array.isArray(value) ? value : [];
+  const valid = values.filter((name): name is string =>
+    typeof name === 'string' && validateProject(name) && (!known || known.has(name)),
+  );
+  return {
+    projects: [...new Set(valid)],
+    discarded: value !== undefined && (!Array.isArray(value) || valid.length !== values.length),
+  };
+}
+
 export const projectSchema = z
   .string()
   .refine(validateProject, 'Invalid project');

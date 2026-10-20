@@ -235,6 +235,55 @@ fixture origin to FIXTURE_UPSTREAM (default <http://fixture-upstream>). This che
 versus generated execution with real Chromium CSP/CORS, stored hashes and Git
 state. It neither authenticates to nor changes a production service.
 
+## Project memberships and Kazi
+
+Each item keeps its main (logical) Agora project and stable storage ID/URL.
+Use `organize_knowledge` with `action: "set_projects"`, `id`, and a
+`projects` array to replace its additional memberships. All names must already
+exist in Agora; duplicates and the current main project are excluded. Pass an
+empty array to clear additional memberships. Memberships are backed up in the
+existing item sidecars and survive moves, renames, and revision-checked edits.
+
+`read_document`, `get_artifact`, and document entries in `browse_knowledge` /
+`search_knowledge` return `main_project`, `projects` (objects with `name` and
+`kazi`), and `kazi_status`. Project lists also use these project objects.
+`main_project` and `folder` always describe the item's real logical location;
+`projects` lists every membership. Scoped browse/search entries mark
+`membership: "additional"` for linked members. These appear at the linked
+project's root (or recursive listing), never in its subfolders, while their
+`folder` remains their real main-project folder (`main_folder` is an alias).
+
+Rebuild retains raw stored memberships in memory and sidecars. Only read/response
+projections ignore malformed or currently missing project names; ordinary edits
+preserve the raw value, and only explicit `set_projects` replaces it. Dormant
+memberships reappear when their project has content again. Rebuild logs generic
+warnings without membership values or content. A project currently exists when
+it has a live main-project item or an explicit folder; secondary references alone
+do not create one.
+
+Both browse and search accept `kazi_id: "K13"`; the cached Kazi mapping resolves
+that ID to an Agora project and includes main or additional memberships.
+Combining `project` and `kazi_id` intersects the filters. Unknown IDs or an
+unavailable/disabled mapping return no matching items, with explicit status.
+
+Kazi is the **only source of truth** for Agora-to-Kazi links. Agora has no local
+mapping file and no link-setting tool. An optional `kazi` config block enables
+read-only bearer-authenticated `GET /api/v1/agora-projects` requests. The
+endpoint must return an array of `{agora_project, kazi_id, name, status}`.
+See [project membership details](docs/project-membership.md) for the API,
+caching, failure behavior, and direct token-file mount configuration.
+
+Without the config block, Kazi is disabled. With it, missing/empty token files
+or invalid URLs fail startup. The in-memory cache refreshes every 300 seconds
+by default, with a 3-second timeout. Failed refreshes retain last-good mappings
+as stale; without a successful snapshot the status is unavailable. Linked Kazi
+IDs appear on library project pages, and document viewers list their projects.
+
+**Provisioning the Kazi credential and enabling the config is a separate,
+approval-gated operational step.** This feature depends on Kazi's
+`/api/v1/agora-projects` endpoint;
+shipping this code does not provision a credential or change production.
+
 ## Galleries
 
 A gallery is a titled, metadata-bearing collection at

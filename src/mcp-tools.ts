@@ -27,6 +27,7 @@ import { ZipError } from './zip.js';
 import { extOf, isAllowed, normalizeName, validateName, validateProject, RESERVED_PROJECT_NAMES } from './names.js';
 import type { ArtifactMeta, GalleryMeta, GitOrigin, JsonObject } from './types.js';
 import { GALLERY_IMAGE_EXTS, GalleryValidationError, normalizeMetadata } from './gallery.js';
+import { filterAdditionalProjects } from './organization.js';
 
 export interface McpDeps {
   knowledge?: Knowledge;
@@ -77,13 +78,13 @@ function fail(code: ErrorCode, message: string, extras?: Record<string, unknown>
 }
 
 /** metadata plus its `url`, derived from config.base_url + scheme. */
-function withUrl(meta: ArtifactMeta, baseUrl: string): ArtifactMeta & { url: string } {
-  return { ...meta, url: `${baseUrl}/${meta.project}/${meta.name}` };
+async function withUrl(meta: ArtifactMeta, baseUrl: string, store: Store, known?: ReadonlySet<string>) {
+  return { ...await store.responseMetadata(meta, known), url: `${baseUrl}/${meta.project}/${meta.name}` };
 }
 
-function withGalleryUrls(gallery: GalleryMeta, baseUrl: string, store: Store) {
+async function withGalleryUrls(gallery: GalleryMeta, baseUrl: string, store: Store, known?: ReadonlySet<string>) {
   return {
-    ...gallery,
+    ...await store.responseMetadata(gallery, known),
     url: `${baseUrl}/${gallery.project}/gallery/${gallery.name}`,
     zip_url: `${baseUrl}/${gallery.project}/gallery/${gallery.name}/download.zip`,
     images: gallery.images.map((image) => {
@@ -122,9 +123,9 @@ function resolveNames(
 }
 
 /** Map a store ArtifactError to a tool result; conflict carries `existing`. */
-function fromArtifactError(e: ArtifactError): ToolResult {
+async function fromArtifactError(e: ArtifactError, store: Store): Promise<ToolResult> {
   if (e.code === 'conflict') {
-    return fail('conflict', e.message, { existing: e.existing });
+    return fail('conflict', e.message, { existing: e.existing ? await store.responseMetadata(e.existing) : undefined });
   }
   // store's remaining codes (not_found, bad_request, internal) are all in the
   // set and pass through unchanged.
@@ -345,7 +346,7 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
       if (e instanceof StagedBytesGoneError) return fail('bad_handle', e.message);
       // Bundle safety rejections carry their own code.
       if (e instanceof ZipError) return fail(e.code, e.message);
-      if (e instanceof ArtifactError) return fromArtifactError(e);
+      if (e instanceof ArtifactError) return fromArtifactError(e, store);
       throw e;
     }
   }
@@ -364,7 +365,7 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
     'get_artifact',
     {
       title: 'Get artifact',
-      description: 'Get metadata and the URL of one artifact.',
+      description: 'Get metadata and the URL of one artifact. main_project names its real logical project; projects lists every membership. Additional memberships do not create alternate folder locations.',
       inputSchema: { project: z.string(), name: z.string() },
     },
     async (args): Promise<ToolResult> => {
@@ -372,7 +373,14 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
       if ('content' in names) return names;
       const meta = store.get(names.project, names.name);
       if (!meta) return fail('not_found', `${names.project}/${names.name} not found`);
-      return ok(withUrl(meta, config.base_url));
+      const view = await withUrl(meta, config.base_url, store);
+      return ok({ ...view,
+        ...(deps.knowledge ? await deps.knowledge.projectMetadata(meta.project + '/' + meta.name) : {
+          main_project: meta.project,
+          projects: [...new Set([meta.project, ...filterAdditionalProjects(view.additional_projects).projects])].map((name) => ({ name, kazi: null })),
+          kazi_status: 'disabled',
+        }),
+      });
     },
   );
 
@@ -389,7 +397,8 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
       let list = store.list(); // already live-filtered + updated_at desc
       if (projectFilter !== undefined) list = list.filter((m) => m.project === projectFilter);
       if (args.agent !== undefined) list = list.filter((m) => m.agent === args.agent);
-      return ok({ artifacts: list.map((m) => withUrl(m, config.base_url)) });
+      const known = store.projectNames(await store.organization());
+      return ok({ artifacts: await Promise.all(list.map((m) => withUrl(m, config.base_url, store, known))) });
     },
   );
 
@@ -413,7 +422,7 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
         const meta = await store.updateExpiry(names.project, names.name, ttl, identity);
         return ok({ project: meta.project, name: meta.name, expires_at: meta.expires_at });
       } catch (e) {
-        if (e instanceof ArtifactError) return fromArtifactError(e);
+        if (e instanceof ArtifactError) return fromArtifactError(e, store);
         return fail('internal', e instanceof Error ? e.message : String(e));
       }
     },
@@ -435,7 +444,7 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
         await store.remove(names.project, names.name, identity);
         return ok({ deleted: true, project: names.project, name: names.name });
       } catch (e) {
-        if (e instanceof ArtifactError) return fromArtifactError(e);
+        if (e instanceof ArtifactError) return fromArtifactError(e, store);
         return fail('internal', e instanceof Error ? e.message : String(e));
       }
     },
@@ -544,7 +553,7 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
             await staging.consume(handle).catch(() => undefined);
           }
           return ok({
-            gallery: withGalleryUrls(result.gallery, config.base_url, store),
+            gallery: await withGalleryUrls(result.gallery, config.base_url, store),
             image_errors: [...inputFailures, ...result.failures],
           });
         } catch (error) {
@@ -569,7 +578,7 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
         for (const handle of result.consumedHandles) {
           await staging.consume(handle).catch(() => undefined);
         }
-        return ok({ gallery: withGalleryUrls(result.gallery, config.base_url, store) });
+        return ok({ gallery: await withGalleryUrls(result.gallery, config.base_url, store) });
       } catch (error) {
         return fromGalleryError(error);
       }
@@ -588,7 +597,7 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
       if ('content' in names) return names;
       const gallery = store.getGallery(names.project, names.name);
       if (!gallery) return fail('not_found', `${names.project}/${names.name} gallery not found`);
-      return ok(withGalleryUrls(gallery, config.base_url, store));
+      return ok(await withGalleryUrls(gallery, config.base_url, store));
     },
   );
 
@@ -608,8 +617,9 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
           (gallery) => gallery.created_by === args.agent || gallery.updated_by === args.agent,
         );
       }
+      const known = store.projectNames(await store.organization());
       return ok({
-        galleries: galleries.map((gallery) => withGalleryUrls(gallery, config.base_url, store)),
+        galleries: await Promise.all(galleries.map((gallery) => withGalleryUrls(gallery, config.base_url, store, known))),
       });
     },
   );

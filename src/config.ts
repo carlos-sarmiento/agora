@@ -7,6 +7,7 @@ import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 import { NebartvaSchema } from './nebartva.js';
+import { KaziSchema, readKaziToken } from './kazi.js';
 import { DEFAULT_ALLOWED_EXTENSIONS } from './names.js';
 
 /** Typed error carrying the config path and the human-readable issue. */
@@ -64,6 +65,7 @@ const ConfigSchema = z
     // >= 1 agent required.
     agents: z.array(AgentSchema).min(1),
     nebartva: NebartvaSchema.optional(),
+    kazi: KaziSchema.optional(),
     // OIDC login is enforced at the trusted reverse proxy. Browser mutations
     // additionally require this explicit opt-in and same-origin requests.
     browser_auth: z.object({ trusted_proxy_ips: z.array(z.string().min(1)).min(1) }).strict().optional(),
@@ -125,6 +127,10 @@ export function loadConfig(path: string): Config {
   const result = ConfigSchema.safeParse(parsed);
   if (!result.success) {
     throw new ConfigError(path, firstIssue(result.error));
+  }
+  if (result.data.kazi) {
+    try { readKaziToken(result.data.kazi.token_file); }
+    catch { throw new ConfigError(path, 'kazi.token_file must be a readable non-empty regular token file (at most 16 KiB)'); }
   }
   return result.data;
 }

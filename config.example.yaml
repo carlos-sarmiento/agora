@@ -23,6 +23,16 @@ agents:                             # ≥ 1 required
 # browser_auth:
 #   trusted_proxy_ips: [192.0.2.10]
 
+# Optional read-only Kazi mapping. Omit for disabled mode.
+# Directly mount the provisioned token file; never put token contents in YAML.
+# Credential provisioning and config enablement require separate approval.
+# kazi:
+#   base_url: https://kazi.example.test
+#   token_file: /run/secrets/agora-kazi-token
+#   refresh_seconds: 300
+#   timeout_ms: 3000
+#   web_url: https://kazi.example.test  # optional; defaults to base_url
+
 # Optional hybrid search. Merge the real api_key from your encrypted config.
 # Omit this section for full-text-only operation.
 # embeddings:

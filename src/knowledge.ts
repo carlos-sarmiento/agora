@@ -7,8 +7,9 @@ import { createHash } from 'node:crypto';
 import { convert } from 'html-to-text';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import type { Config } from './config.js';
+import { Kazi } from './kazi.js';
 import { Store, ArtifactError } from './store.js';
-import type { Location, Organization } from './organization.js';
+import { filterAdditionalProjects, type Location, type Organization } from './organization.js';
 
 export interface Entry extends Location {
   id: string;
@@ -16,6 +17,8 @@ export interface Entry extends Location {
   description: string;
   updated_at: string;
   kind: string;
+  main_project: string;
+  additional_projects: string[];
 }
 export interface Extracted {
   text: string;
@@ -87,10 +90,13 @@ export class Knowledge {
   private refreshing?: Promise<void>;
   private embedding?: Promise<void>;
   private retryAt = 0;
+  readonly kazi: Kazi;
   constructor(
     readonly store: Store,
     readonly config: Config,
   ) {
+    this.kazi = new Kazi(config.kazi);
+    this.kazi.start();
     mkdirSync(store.cacheRoot, { recursive: true });
     this.db = new DatabaseSync(join(store.cacheRoot, 'search.sqlite'));
     this.db.exec(`PRAGMA journal_mode=WAL;
@@ -102,12 +108,14 @@ export class Knowledge {
     await this.embedding;
   }
   async close() {
+    await this.kazi.close();
     await this.refreshing;
     await this.embedding;
     this.db.close();
   }
   async entries(org?: Organization): Promise<Entry[]> {
     org ??= await this.store.organization();
+    const known = this.store.projectNames(org);
     return [
       ...this.store
         .list()
@@ -120,6 +128,7 @@ export class Knowledge {
           description: m.description,
           updated_at: m.updated_at,
           kind: m.kind,
+          additional_projects: filterAdditionalProjects(m.additional_projects, known).projects,
           url: `${this.config.base_url}/${m.project}/${m.name}`,
         })),
       ...this.store.listGalleries().map((m) => ({
@@ -130,13 +139,87 @@ export class Knowledge {
         description: m.description,
         updated_at: m.updated_at,
         kind: 'gallery',
+        additional_projects: filterAdditionalProjects(m.additional_projects, known).projects,
         url: `${this.config.base_url}/${m.project}/gallery/${m.name}`,
       })),
-    ].map((e) => ({ ...e, ...org.locations[e.id] }));
+    ].map((e) => {
+      const entry = { ...e, ...org.locations[e.id] };
+      return {
+        ...entry,
+        main_project: entry.project,
+        additional_projects: [...new Set(entry.additional_projects)].filter(
+          (p) => p !== entry.project,
+        ),
+      };
+    });
   }
-  async browse(project?: string, folder?: string, offset = 0, limit = 50) {
+  private memberships(e: Entry) {
+    return [e.main_project, ...e.additional_projects];
+  }
+  private metadata(e: Entry) {
+    return {
+      main_project: e.main_project,
+      projects: this.memberships(e).map((name) => ({
+        name,
+        kazi: this.kazi.project(name),
+      })),
+      kazi_status: this.kazi.status,
+    };
+  }
+  async projectMetadata(id: string) {
+    await this.kazi.ensureFresh();
+    const e = (await this.entries()).find((e) => e.id === id);
+    if (!e) {
+      // Gallery-owned files are omitted from library browse, but remain artifacts.
+      const [project, name] = id.split('/') as [string, string];
+      const meta = this.store.get(project, name);
+      if (!meta) throw new ArtifactError('not_found', 'Document not found');
+      const org = await this.store.organization();
+      const main = org.locations[id]?.project ?? project;
+      return {
+        main_project: main,
+        projects: [...new Set([main, ...filterAdditionalProjects(meta.additional_projects, this.store.projectNames(org)).projects])].map(
+          (name) => ({ name, kazi: this.kazi.project(name) }),
+        ),
+        kazi_status: this.kazi.status,
+      };
+    }
+    return this.metadata(e);
+  }
+  /** Folder paths belong only to the main project. Linked memberships are flat. */
+  private matchesScope(
+    entry: Entry, project: string | undefined, mapped: string | undefined,
+    kaziId: string | undefined, folder: string | undefined, recursive: boolean,
+  ): boolean {
+    const memberships = this.memberships(entry);
+    if (project && !memberships.includes(project)) return false;
+    if (kaziId !== undefined && (mapped === undefined || !memberships.includes(mapped))) return false;
+    const scope = project ?? mapped;
+    if (folder === undefined) return true;
+    if (scope && entry.main_project !== scope) return folder === '';
+    return entry.folder === folder || (recursive &&
+      (folder === '' || entry.folder.startsWith(folder + '/')));
+  }
+  private scopedEntry(entry: Entry, project?: string) {
+    const membership = project && entry.main_project !== project ? 'additional' : 'main';
+    return {
+      ...entry,
+      main_folder: entry.folder,
+      membership,
+    };
+  }
+  async browse(
+    project?: string,
+    folder?: string,
+    offset = 0,
+    limit = 50,
+    kaziId?: string,
+  ) {
+    await this.kazi.ensureFresh();
+    const mapped = kaziId === undefined ? undefined : this.kazi.resolve(kaziId);
     const org = await this.store.organization();
     const entries = await this.entries(org);
+    const scope = project ?? mapped;
     const folders = new Set<string>();
     for (const f of [...org.folders, ...entries]) {
       if (project && f.project !== project) continue;
@@ -145,13 +228,15 @@ export class Knowledge {
         folders.add(`${f.project}/${parts.slice(0, i).join('/')}`);
     }
     const projects = [
-      ...new Set([...entries, ...org.folders].map((e) => e.project)),
+      ...new Set([
+        ...entries.flatMap((e) => this.memberships(e)),
+        ...org.folders.map((f) => f.project),
+      ]),
     ].sort();
     const selected = entries
       .filter(
         (e) =>
-          (!project || e.project === project) &&
-          (folder === undefined || e.folder === folder),
+          this.matchesScope(e, project, mapped, kaziId, folder, false),
       )
       .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
     const directory = [...folders].sort().filter((f) => {
@@ -163,11 +248,14 @@ export class Knowledge {
     });
     // Folder and document listings share a bounded page; projects are separate.
     const items = [
-      ...directory.map((path) => ({ type: 'folder', path })),
-      ...selected.map((e) => ({ type: 'document', ...e })),
+      ...(kaziId === undefined ? directory : []).map((path) => ({
+        type: 'folder', path,
+      })),
+      ...selected.map((e) => ({ type: 'document', ...this.scopedEntry(e, scope), ...this.metadata(e) })),
     ];
     return {
-      projects,
+      projects: projects.map((name) => ({ name, kazi: this.kazi.project(name) })),
+      kazi_status: this.kazi.status,
       items: items.slice(offset, offset + limit),
       total: items.length,
       next_offset: offset + limit < items.length ? offset + limit : null,
@@ -180,6 +268,7 @@ export class Knowledge {
     page?: number,
     startChar = 0,
   ) {
+    await this.kazi.ensureFresh();
     const e = (await this.entries()).find((e) => e.id === id);
     if (!e) throw new ArtifactError('not_found', 'Document not found');
     const [project, name] = id.split('/') as [string, string];
@@ -199,6 +288,7 @@ export class Knowledge {
     const content = selected.slice(startChar, startChar + 100_000);
     return {
       ...e,
+      ...this.metadata(e),
       revision: snapshot.revision,
       content,
       start_line: startLine,
@@ -405,15 +495,13 @@ export class Knowledge {
     folder?: string,
     limit = 20,
     offset = 0,
+    kaziId?: string,
   ) {
+    await this.kazi.ensureFresh();
+    const mapped = kaziId === undefined ? undefined : this.kazi.resolve(kaziId);
     await this.refresh();
     const entries = (await this.entries()).filter(
-      (e) =>
-        (!project || e.project === project) &&
-        (folder === undefined ||
-          folder === '' ||
-          e.folder === folder ||
-          e.folder.startsWith(folder + '/')),
+      (e) => this.matchesScope(e, project, mapped, kaziId, folder, true),
     );
     const allowed = new Map(entries.map((e) => [e.id, e]));
     const terms = query.match(/[\p{L}\p{N}_-]+/gu)?.slice(0, 30) ?? [];
@@ -481,6 +569,7 @@ export class Knowledge {
     const sorted = [...scores].sort((a, b) => b[1].score - a[1].score);
     return {
       semantic,
+      kazi_status: this.kazi.status,
       total: sorted.length,
       next_offset: offset + limit < sorted.length ? offset + limit : null,
       results: sorted.slice(offset, offset + limit).map(([id, result]) => {
@@ -493,7 +582,8 @@ export class Knowledge {
           .prepare('SELECT status FROM documents WHERE id=?')
           .get(id) as { status: string };
         return {
-          ...allowed.get(id)!,
+          ...this.scopedEntry(allowed.get(id)!, project ?? mapped),
+          ...this.metadata(allowed.get(id)!),
           score: result.score,
           excerpt: result.text.slice(at, at + 600),
           extraction: row.status,

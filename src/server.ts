@@ -129,7 +129,7 @@ export function buildApp(deps: ServerDeps): BuiltApp {
   // Web viewer + dashboard, /healthz, and the special routes
   // (/favicon.ico, /robots.txt, bare /{project}) — all live in routes/web.ts.
   registerKnowledgeRoutes(app, knowledge);
-  registerWebRoutes(app, { store, gitops, staging, sweeper, repoDir, now });
+  registerWebRoutes(app, { store, gitops, staging, sweeper, repoDir, now, knowledge });
 
   // Fallback 404 = the page (unknown route, no name segment, etc.).
   app.notFound((c) => {

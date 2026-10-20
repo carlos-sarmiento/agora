@@ -7,6 +7,7 @@ import { ArtifactError } from '../store.js';
 import { esc, layout } from '../templates/layout.js';
 import { z } from 'zod';
 import { folderSchema, projectSchema } from '../organization.js';
+import { kaziLink } from '../templates/projects.js';
 
 export function registerKnowledgeRoutes(app: Hono<AppEnv>, k: Knowledge) {
   app.get('/library', async (c) => {
@@ -51,7 +52,11 @@ export function registerKnowledgeRoutes(app: Hono<AppEnv>, k: Knowledge) {
         : ''
     }`;
     const editable = c.get('human') === true;
-    const body = `<div class="library"><aside><p class="library-label">KNOWLEDGE COLLECTION</p><h1>Your library</h1><p>Documents, reports, and things worth keeping.</p><nav>${browse.projects.map((p) => `<a href="${esc(link(p, ''))}" ${p === project ? 'aria-current="page"' : ''}>${esc(p)}</a>`).join('')}</nav><a href="/">Recent artifacts ↗</a></aside><section><p class="library-crumb">${crumb}</p>
+    const linked = project ? k.kazi.project(project) : null;
+    const projectLink = linked && k.config.kazi
+      ? '<p class="project-memberships">Linked Kazi project: ' + kaziLink(linked,k.config.kazi.web_url) + '</p>'
+      : project && k.kazi.status === 'unavailable' ? '<p role="status">Kazi links unavailable.</p>' : '';
+    const body = `<div class="library"><aside><p class="library-label">KNOWLEDGE COLLECTION</p><h1>Your library</h1><p>Documents, reports, and things worth keeping.</p><nav>${browse.projects.map((p) => `<a href="${esc(link(p.name, ''))}" ${p.name === project ? 'aria-current="page"' : ''}>${esc(p.name)}</a>`).join('')}</nav><a href="/">Recent artifacts ↗</a></aside><section><p class="library-crumb">${crumb}</p>${projectLink}
       <form method="get" class="library-search"><label for="knowledge-query">Search the collection</label><input id="knowledge-query" name="q" type="search" value="${esc(q ?? '')}" placeholder="Names, details, or a description…">${project ? `<input type="hidden" name="project" value="${esc(project)}">` : ''}${folder !== undefined ? `<input type="hidden" name="folder" value="${esc(folder)}">` : ''}<button>Search</button></form>
       ${search && search.semantic !== 'ready' ? `<p role="status">${search.semantic === 'disabled' ? 'Keyword search' : search.semantic === 'indexing' ? 'Keyword search and available semantic matches; more documents are being indexed.' : 'Keyword results — semantic search is temporarily unavailable.'}</p>` : ''}
       <div class="library-folders">${
@@ -75,11 +80,14 @@ export function registerKnowledgeRoutes(app: Hono<AppEnv>, k: Knowledge) {
               name: string;
               project: string;
               folder: string;
+              main_project: string;
+              main_folder: string;
+              membership: 'main' | 'additional';
               description: string;
               excerpt?: string;
               updated_at: string;
             };
-            return `<article><small>${esc(e.project + '/' + e.folder)} · ${esc(e.updated_at.slice(0, 10))}</small><h2><a href="${esc(e.url)}">${esc(e.name)}</a></h2><p>${esc(e.excerpt ?? e.description)}</p>${editable ? `<button data-document-move="${esc(e.id)}" data-project="${esc(e.project)}" data-folder="${esc(e.folder)}" data-name="${esc(e.name)}">Move / rename</button>` : ''}</article>`;
+            return `<article><small>${esc(e.membership === 'additional' ? 'Linked member from ' + e.main_project + (e.main_folder ? '/' + e.main_folder : '') : e.project + '/' + e.folder)} · ${esc(e.updated_at.slice(0, 10))}</small><h2><a href="${esc(e.url)}">${esc(e.name)}</a></h2><p>${esc(e.excerpt ?? e.description)}</p>${editable ? `<button data-document-move="${esc(e.id)}" data-project="${esc(e.project)}" data-folder="${esc(e.main_folder)}" data-name="${esc(e.name)}">Move / rename</button>` : ''}</article>`;
           })
           .join('') || '<p>No documents here yet.</p>'
       }</div>

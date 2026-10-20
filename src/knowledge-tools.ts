@@ -12,9 +12,10 @@ import {
 import { validateName } from './names.js';
 
 export const organizeSchema = z.object({
-  action: z.enum(['create_folder', 'move_document', 'move_folder']),
+  action: z.enum(['create_folder', 'move_document', 'move_folder', 'set_projects']),
+  projects: z.array(projectSchema).max(100).optional(),
   id: z.string().optional(),
-  project: projectSchema,
+  project: projectSchema.optional(),
   folder: folderSchema.default(''),
   name: z.string().refine(validateName).optional(),
   source_project: projectSchema.optional(),
@@ -25,6 +26,14 @@ export async function organize(
   args: z.infer<typeof organizeSchema>,
   identity: string,
 ) {
+  if (args.action === 'set_projects') {
+    if (!args.id || !args.projects)
+      throw new ArtifactError('bad_request', 'id and projects are required');
+    await k.store.setProjects(args.id, args.projects, identity);
+    return { ok: true, ...await k.projectMetadata(args.id) };
+  }
+  const project = args.project;
+  if (!project) throw new ArtifactError('bad_request', 'project is required');
   return k.store
     .organize((org) => {
       // Resolve the live collection synchronously inside the mutation mutex.
@@ -60,7 +69,7 @@ export async function organize(
         if (!existing)
           throw new ArtifactError('not_found', 'Document not found');
         const location = locationSchema.parse({
-          project: args.project,
+          project,
           folder: args.folder,
           name: args.name ?? existing.name,
         });
@@ -72,14 +81,14 @@ export async function organize(
         org.locations[existing.id] = location;
       } else if (args.action === 'move_folder') {
         const source = args.source_folder;
-        const project = args.source_project;
-        if (!source || !project || !args.folder)
+        const sourceProject = args.source_project;
+        if (!source || !sourceProject || !args.folder)
           throw new ArtifactError(
             'bad_request',
             'Source and destination folders are required',
           );
         if (
-          project === args.project &&
+          sourceProject === project &&
           (args.folder === source || args.folder.startsWith(source + '/'))
         )
           throw new ArtifactError(
@@ -87,7 +96,7 @@ export async function organize(
             'Cannot move folder into itself',
           );
         const inside = (e: { project: string; folder: string }) =>
-          e.project === project &&
+          e.project === sourceProject &&
           (e.folder === source || e.folder.startsWith(source + '/'));
         if (![...org.folders, ...current].some(inside))
           throw new ArtifactError('not_found', 'Folder not found');
@@ -102,14 +111,14 @@ export async function organize(
           throw new ArtifactError('conflict', 'Destination folder exists');
         for (const e of current.filter(inside))
           org.locations[e.id] = {
-            project: args.project,
+            project,
             folder: args.folder + e.folder.slice(source.length),
             name: e.name,
           };
         org.folders = org.folders.map((e) =>
           inside(e)
             ? {
-                project: args.project,
+                project,
                 folder: args.folder + e.folder.slice(source.length),
               }
             : e,
@@ -121,7 +130,7 @@ export async function organize(
           (f) => f.project === args.project && f.folder === args.folder,
         )
       )
-        org.folders.push({ project: args.project, folder: args.folder });
+        org.folders.push({ project, folder: args.folder });
     }, identity)
     .then(() => ({ ok: true }));
 }
@@ -163,26 +172,28 @@ export function registerKnowledgeTools(
     'browse_knowledge',
     {
       description:
-        'List projects, folders, and documents. Omit folder for recursive listing; empty folder lists the project root. IDs and viewing URLs remain stable after moves.',
+        'List projects, folders, and documents with main/additional memberships and read-only Kazi links. project and kazi_id filter main or additional memberships; combined filters intersect. Omit folder for recursive listing; empty folder lists the project root. main_project and folder always describe the real logical location; projects lists every membership. Scoped entries mark membership as main or additional. Additional members are listed at the linked project root, never its non-root folders; their folder still names their real main-project folder. IDs and viewing URLs remain stable after moves.',
       inputSchema: {
         project: projectSchema.optional(),
+        kazi_id: z.string().max(64).regex(/^K[1-9][0-9]*$/).optional(),
         folder: folderSchema.optional(),
         ...pagination,
       },
     },
     (args) =>
       result(() =>
-        k.browse(args.project, args.folder, args.offset, args.limit),
+        k.browse(args.project, args.folder, args.offset, args.limit, args.kazi_id),
       ),
   );
   server.registerTool(
     'search_knowledge',
     {
       description:
-        'Find documents using full-text and embedding search. Returns excerpts and stable IDs for read_document/edit_document. Reports semantic indexing or service unavailability.',
+        'Find documents using full-text and embedding search. project and kazi_id filter main or additional memberships; combined filters intersect. Returns excerpts and stable IDs for read_document/edit_document. main_project and folder always describe the real logical location; projects lists every membership. Scoped entries mark membership as main or additional. Additional members appear at the linked project root or in recursive searches, never its non-root folders; their folder remains their real main-project folder. Reports semantic indexing or service unavailability.',
       inputSchema: {
         query: z.string().min(1).max(2000),
         project: projectSchema.optional(),
+        kazi_id: z.string().max(64).regex(/^K[1-9][0-9]*$/).optional(),
         folder: folderSchema.optional(),
         ...pagination,
       },
@@ -195,6 +206,7 @@ export function registerKnowledgeTools(
           args.folder,
           args.limit,
           args.offset,
+          args.kazi_id,
         ),
       ),
   );
@@ -202,7 +214,7 @@ export function registerKnowledgeTools(
     'read_document',
     {
       description:
-        'Read Markdown source or extracted text from HTML/PDF. Returns a revision for edits and explicit truncation. PDF page is one-based. Use viewing URLs for galleries and bundles.',
+        'Read Markdown source or extracted text from HTML/PDF. Returns a revision for edits and explicit truncation. PDF page is one-based. Use viewing URLs for galleries and bundles. main_project and folder describe the real logical location; projects lists all memberships, not alternate folder locations.',
       inputSchema: {
         id: z.string(),
         start_line: z.number().int().min(1).default(1),
@@ -330,7 +342,7 @@ export function registerKnowledgeTools(
     'organize_knowledge',
     {
       description:
-        'Create optional folders, move/rename documents, or move/rename entire folders. A rename is a move with a new name or folder. Document IDs, viewing URLs, and embedded links remain unchanged. Names are unique within each folder.',
+        'Set additional project memberships with action set_projects (id + projects, existing projects only); or create optional folders, move/rename documents, or move/rename entire folders. A rename is a move with a new name or folder. Document IDs, viewing URLs, and embedded links remain unchanged. Names are unique within each folder.',
       inputSchema: organizeSchema.shape,
     },
     (args) => result(() => organize(k, args, identity)),

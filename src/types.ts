@@ -33,6 +33,8 @@ export interface JsonObject {
  * (2-space JSON) at `{repo}/.index/{project}/{name}.json`. `schema` is always 1.
  */
 export interface ArtifactMeta {
+  /** Raw stored memberships, preserved for round trips; project before reading. */
+  additional_projects?: unknown;
   /** Derived viewer labels; never change storage identity or URLs. */
   display_name?: string;
   display_path?: string;
@@ -67,6 +69,7 @@ export interface GalleryImage {
 
 /** Persisted at `.galleries/{project}/{name}.json`. */
 export interface GalleryMeta {
+  additional_projects?: unknown;
   schema: 1;
   project: string;
   name: string;

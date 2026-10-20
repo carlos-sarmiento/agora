@@ -54,6 +54,7 @@ ${items}
 
 export interface MarkdownPageOptions {
   meta: ArtifactMeta;
+  projectsHtml?: string;
   bodyHtml: string;
   /** Raw markdown source, embedded for the instant raw⇄rendered toggle. */
   rawSource: string;
@@ -89,7 +90,7 @@ export function markdownPage(opts: MarkdownPageOptions): string {
     `<a class="btn" href="/${esc(meta.project)}/${esc(meta.name)}?raw=1" download="${esc(meta.display_name ?? meta.name)}">Download</a>` +
     `</div>`;
 
-  const body = `${toc ? tocNav(toc) : ''}
+  const body = `${opts.projectsHtml ?? ''}` + `${toc ? tocNav(toc) : ''}
 <article class="rendered" data-rendered-body
   data-task-list-state="${esc(`${meta.project}/${meta.name}`)}"
   data-task-list-hash="${esc(sourceHash)}">

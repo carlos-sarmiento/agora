@@ -40,6 +40,39 @@ agents:
     token: plaintext-token-0123456789
 `;
 
+describe('optional Kazi configuration', () => {
+  function withKazi(extra = '') {
+    const token = join(dir,'kazi-token');
+    writeFileSync(token,'synthetic-kazi-token\n');
+    return HAPPY + '\nkazi:\n  base_url: http://192.0.2.18:9000/\n  token_file: ' + token + '\n' + extra;
+  }
+  it('defaults refresh, timeout and web URL, allows private service addresses, and is absent by default', () => {
+    expect(loadConfig(writeConfig(HAPPY)).kazi).toBeUndefined();
+    expect(loadConfig(writeConfig(withKazi())).kazi).toEqual({base_url:'http://192.0.2.18:9000',web_url:'http://192.0.2.18:9000',token_file:join(dir,'kazi-token'),refresh_seconds:300,timeout_ms:3000});
+    expect(loadConfig(writeConfig(withKazi('  web_url: https://kazi.example.test/\n'))).kazi!.web_url).toBe('https://kazi.example.test');
+  });
+  it.each(['missing','empty','directory','whitespace'])('rejects %s token files before startup', (kind) => {
+    const token = join(dir,'token');
+    if (kind === 'empty') writeFileSync(token,'');
+    if (kind === 'whitespace') writeFileSync(token,'   \n');
+    const path = kind === 'directory' ? dir : token;
+    expect(() => loadConfig(writeConfig(HAPPY + '\nkazi:\n  base_url: http://kazi.test\n  token_file: ' + path))).toThrow(ConfigError);
+  });
+  it.each(['not-a-url','file:///tmp/kazi','http://user:secret@kazi.test','http://kazi.test/?token=secret','http://kazi.test/#fragment'])('rejects unsafe or invalid base URL: %s', (url) => {
+    const yaml = withKazi().replace('http://192.0.2.18:9000/',url);
+    expect(() => loadConfig(writeConfig(yaml))).toThrow(ConfigError);
+  });
+  it.each(['  timeout_ms: 0','  refresh_seconds: -1','  web_url: file:///tmp/kazi','  unexpected: true'])('rejects invalid Kazi option: %s', (option) => {
+    expect(() => loadConfig(writeConfig(withKazi(option)))).toThrow(ConfigError);
+  });
+  it('does not expose token contents through errors or returned config', () => {
+    const yaml = withKazi();
+    writeFileSync(join(dir,'kazi-token'),'secret-with\nembedded-whitespace');
+    try { loadConfig(writeConfig(yaml)); expect.unreachable(); }
+    catch (error) { expect(String(error)).not.toContain('secret-with'); }
+  });
+});
+
 describe('loadConfig happy path', () => {
   it('parses the shipped example defaults', () => {
     const cfg = loadConfig(writeConfig(HAPPY));

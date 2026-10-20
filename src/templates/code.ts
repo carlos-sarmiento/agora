@@ -8,6 +8,7 @@ import { esc, humanSize, layout, metaBadges } from './layout.js';
 
 export interface CodePageOptions {
   meta: ArtifactMeta;
+  projectsHtml?: string;
   /** Highlighted HTML from `renderer.renderCode`. */
   highlightedHtml: string;
   /** Raw source, embedded for the Copy button. */
@@ -26,7 +27,7 @@ export function codePage(opts: CodePageOptions): string {
     `<a class="btn" href="/${esc(meta.project)}/${esc(meta.name)}?raw=1" download="${esc(meta.display_name ?? meta.name)}">Download</a>` +
     `</div>`;
 
-  const body = `<div class="code-view" data-code-view>
+  const body = `${opts.projectsHtml ?? ''}` + `<div class="code-view" data-code-view>
 ${highlightedHtml}
 </div>
 <p class="media-caption">${esc(meta.display_name ?? meta.name)} · ${esc(humanSize(meta.size_bytes))}</p>

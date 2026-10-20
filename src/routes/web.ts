@@ -14,6 +14,8 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import type { Context, Hono } from 'hono';
 import type { AppEnv } from '../server.js';
 import type { Store } from '../store.js';
+import type { Knowledge } from '../knowledge.js';
+import { projectMemberships } from '../templates/projects.js';
 import type { GitOps } from '../gitops.js';
 import type { Staging } from '../staging.js';
 import type { Sweeper } from '../sweeper.js';
@@ -37,6 +39,7 @@ const VIDEO_EXTS: ReadonlySet<string> = new Set(['mp4', 'webm']);
 const AUDIO_EXTS: ReadonlySet<string> = new Set(['mp3', 'wav']);
 
 export interface WebDeps {
+  knowledge?: Knowledge;
   store: Store;
   gitops: GitOps;
   staging: Staging;
@@ -202,7 +205,7 @@ export function registerWebRoutes(app: Hono<AppEnv>, deps: WebDeps): void {
     }
 
     // (5) viewer routing for single files.
-    return serveViewer(c, store, meta, now());
+    return serveViewer(c, store, meta, now(), deps.knowledge);
   });
 
   // Bundle trailing-slash root + subpaths. Registered AFTER the bare
@@ -345,8 +348,12 @@ async function serveViewer(
   store: Store,
   meta: ArtifactMeta,
   now: number,
+  knowledge?: Knowledge,
 ): Promise<Response> {
   const { project, name } = meta;
+  const projectsHtml = knowledge ? projectMemberships(
+    await knowledge.projectMetadata(project + "/" + name), knowledge.config.kazi?.web_url,
+  ) : "";
   const location = (await store.organization()).locations[`${project}/${name}`];
   if (location) meta = {...meta,display_name:location.name,display_path:[location.project,location.folder,location.name].filter(Boolean).join('/')};
   const abs = store.artifactAbs(project, name);
@@ -359,18 +366,18 @@ async function serveViewer(
   // returns markdown kind when ext is `.md`.
   if (meta.kind === 'markdown') {
     if (meta.size_bytes > 10 * 1024 * 1024) return serveRaw(c, abs, name, 'inline');
-    return renderMarkdownPage(c, store, meta, abs, now);
+    return renderMarkdownPage(c, store, meta, abs, now, projectsHtml);
   }
 
   // image / video / audio viewers.
   if (IMAGE_EXTS.has(ext)) {
-    return c.html(mediaPage(meta, 'image', now, store.contentExpirationEnabled));
+    return c.html(mediaPage(meta, 'image', now, store.contentExpirationEnabled, projectsHtml));
   }
   if (VIDEO_EXTS.has(ext)) {
-    return c.html(mediaPage(meta, 'video', now, store.contentExpirationEnabled));
+    return c.html(mediaPage(meta, 'video', now, store.contentExpirationEnabled, projectsHtml));
   }
   if (AUDIO_EXTS.has(ext)) {
-    return c.html(mediaPage(meta, 'audio', now, store.contentExpirationEnabled));
+    return c.html(mediaPage(meta, 'audio', now, store.contentExpirationEnabled, projectsHtml));
   }
 
   // pdf ⇒ raw bytes inline.
@@ -379,7 +386,7 @@ async function serveViewer(
   // txt/json/csv/js/css ≤ 512 KB ⇒ code viewer; > 512 KB ⇒ raw bytes.
   if (CODE_VIEW_EXTS.has(ext)) {
     if (meta.size_bytes > CODE_VIEW_MAX) return serveRaw(c, abs, name, 'inline');
-    return renderCodePage(c, store, meta, abs, now);
+    return renderCodePage(c, store, meta, abs, now, projectsHtml);
   }
 
   // html (single file) ⇒ raw bytes as text/html (— trusted agents).
@@ -402,6 +409,7 @@ async function renderMarkdownPage(
   meta: ArtifactMeta,
   abs: string,
   now: number,
+  projectsHtml: string,
 ): Promise<Response> {
   const { project, name } = meta;
   let bodyHtml = await readBodyCache(store.cacheRoot, project, name);
@@ -441,6 +449,7 @@ async function renderMarkdownPage(
     toc,
     now,
     contentExpirationEnabled: store.contentExpirationEnabled,
+    projectsHtml,
   }));
 }
 
@@ -453,6 +462,7 @@ async function renderCodePage(
   meta: ArtifactMeta,
   abs: string,
   now: number,
+  projectsHtml: string,
 ): Promise<Response> {
   const { project, name } = meta;
   let html = await readBodyCache(store.cacheRoot, project, name);
@@ -480,5 +490,6 @@ async function renderCodePage(
     rawSource,
     now,
     contentExpirationEnabled: store.contentExpirationEnabled,
+    projectsHtml,
   }));
 }

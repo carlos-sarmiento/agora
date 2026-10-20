@@ -28,6 +28,7 @@ export function mediaPage(
   kind: MediaKind,
   now: number,
   contentExpirationEnabled: boolean,
+  projectsHtml = '',
 ): string {
   const url = rawUrl(meta);
   let element: string;
@@ -39,7 +40,7 @@ export function mediaPage(
     element = `<audio class="media" src="${url}" controls></audio>`;
   }
 
-  const body = `<div class="media-frame">
+  const body = projectsHtml + `<div class="media-frame">
 ${element}
 <p class="media-caption">${esc(meta.display_name ?? meta.name)} · ${esc(humanSize(meta.size_bytes))}</p>
 </div>`;

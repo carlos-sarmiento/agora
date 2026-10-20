@@ -72,6 +72,20 @@ a:hover {
   text-decoration: underline;
 }
 
+.project-memberships {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.35rem 0.65rem;
+  margin: 0 0 1.5rem;
+  padding: 0.85rem 0;
+  border-bottom: 1px solid var(--border);
+  font: 0.85rem/1.6 var(--font-ui);
+  color: var(--muted);
+}
+.project-memberships strong { color: var(--text); }
+.project-memberships small { font-size: 0.75rem; }
+
 /* ---- Header bar (UI chrome, sans-serif) --------------------------------- */
 
 .topbar {

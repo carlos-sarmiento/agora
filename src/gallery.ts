@@ -147,6 +147,9 @@ export function parseGalleryMeta(value: unknown): GalleryMeta | null {
   }
 
   return {
+    ...(raw.additional_projects === undefined ? {} : {
+      additional_projects: raw.additional_projects,
+    }),
     schema: 1,
     project: raw.project,
     name: raw.name,

@@ -55,6 +55,39 @@ material. Check truncation and extraction status; a scanned PDF without text is
 not an empty knowledge source. Open its viewing URL when visual review matters.
 Galleries and static bundles retain their existing viewing tools and URLs.
 
+## Project memberships and Kazi
+
+Metadata from `read_document`, `get_artifact`, browse, and search includes
+`main_project`, `projects` objects (`name`, `kazi`), and `kazi_status`. The main
+project is the current logical location; do not infer it from a stable ID.
+`main_project` and `folder` always describe the real logical location; `projects`
+lists every membership. A scoped browse/search entry marks `membership` as
+`main` or `additional`. Additional members appear at the linked project's root
+or in recursive listings, never inside its subfolders. Their `folder` still
+names the main-project folder; `main_folder` is an alias, not a second location.
+
+An item may belong to several Agora projects. Use `organize_knowledge` with
+`action: "set_projects"`, its stable `id`, and `projects: ["garden", "house"]` to
+replace additional memberships. Names must already exist; duplicates and the
+main project are excluded. Use `projects: []` to clear extras. Memberships survive
+moves, renames, and edits. This does not move the main project. An existing
+project has a live main-project item or an explicit folder; additional references
+alone do not establish current existence. Rebuild and unrelated edits preserve
+the raw stored memberships. Only read/response projections filter invalid or
+currently missing names; dormant memberships reappear when their project has
+content again. Only explicit `set_projects` replaces the stored list.
+
+Kazi is the only authority for Agora-to-Kazi links. Never try to set or store a
+Kazi ID in Agora. Browse/search accept `kazi_id: "K13"` and include documents whose
+main or additional memberships match its cached Agora project. Combining it
+with `project` intersects the filters.
+
+Check `kazi_status`: `fresh`, `stale` (last-good data), `unavailable` (no successful
+fetch), or `disabled`. Unlinked projects have `kazi: null`. A Kazi-filtered empty
+result during unavailable/disabled mode is not evidence that no documents exist.
+Do not invent mappings or request/create credentials to work around unavailable
+links; provisioning is a separate approval-gated operational step.
+
 ## Write and edit Markdown
 
 Use `write_document` with `project`, `name` ending in `.md`, `description`, and
