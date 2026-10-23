@@ -187,6 +187,16 @@ describe('P2 gate — MCP endpoint + tools (real serve, port 0)', () => {
     );
   });
 
+  it('answers a server/discover probe with a JSON-RPC error, not an HTTP failure', async () => {
+    // MCP 2026-07-28 clients probe server/discover first and fall back to
+    // initialize on a JSON-RPC error; an HTTP 4xx/5xx would be fatal.
+    const probe = await mcp(ctx.base, { jsonrpc: '2.0', id: 1, method: 'server/discover', params: {} });
+    expect(probe.status).toBe(200);
+    expect(probe.json.id).toBe(1);
+    // The SDK may implement the method later; until then it is Method not found.
+    if (!('result' in probe.json)) expect(probe.json.error.code).toBe(-32601);
+  });
+
   it('serves the Agora skill with a verified complete manifest', async () => {
     const listed = await mcp(ctx.base, {
       jsonrpc: '2.0', id: 1, method: 'skills/list', params: {},

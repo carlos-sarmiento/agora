@@ -17,3 +17,9 @@ It accepts only agent-scoped standing grants for `agora.access`,
 with payload `{"resource":"agora"}`.
 Use one standing grant across sessions and channels. Revocation is checked on
 subsequent requests; authority outages fail closed.
+
+After authentication alone, without a grant, agents may call only MCP setup
+and schema discovery on `/mcp`: `initialize`, the 2026-07-28 protocol's
+`server/discover` probe, `tools/list`, `skills/list`, `ping`,
+`notifications/initialized`, and `resources/read` of `skill://` URIs. Tool
+calls, uploads, and every other request require the standing grant.

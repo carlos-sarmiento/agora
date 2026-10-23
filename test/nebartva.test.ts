@@ -81,7 +81,7 @@ it('still denies an unapproved agent absent from local credentials', async () =>
 });
 
 const authenticated = {version:'nebartva.request-authentication.v1',authenticated:true,agent_id:'helper',expires_at:Math.floor(Date.now()/1000)+300,retry:false};
-it.each(['initialize','tools/list','ping','notifications/initialized'])('authenticates %s without granting execution', async method => {
+it.each(['initialize','server/discover','tools/list','ping','notifications/initialized'])('authenticates %s without granting execution', async method => {
   const authority=vi.fn(async()=>new Response(JSON.stringify(authenticated)));
   vi.stubGlobal('fetch',authority);
   const app=new Hono<AppEnv>(); const executed=vi.fn();
