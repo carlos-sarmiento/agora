@@ -88,7 +88,7 @@ export async function authorize(config: NebartvaConfig, c: Context<AppEnv>, dige
         version: discovery ? 'nebartva.request-authentication.v1' : 'nebartva.request-authorization.v1', request_attestation: attestation,
         observed_request: { method: c.req.method, path_query: c.env?.incoming?.url ?? url.pathname + url.search,
           headers, body_sha256: digest, ...(key ? { idempotency_key: key } : {}) },
-        ...(!discovery ? { capability: { type: 'agora.access', payload: { resource: 'agora' }, scope: 'agent' },
+        ...(!discovery ? { capability: { type: 'agora.access', payload: { resource: 'agora' }, scope: 'session', allow_agent_fallback: true },
         operation: key ? { operation_id: key } : {} } : {}),
       }),
     });
@@ -117,8 +117,9 @@ export async function authorize(config: NebartvaConfig, c: Context<AppEnv>, dige
         typeof decision.retry !== 'boolean' || !(decision.expires_at === null || Number.isInteger(decision.expires_at))) {
       throw new Error('invalid decision');
     }
+    // Nebartva decides which grant applies; its scope, standing, and lifetime are not vetoed here.
     if (decision.allowed && (typeof decision.grant_id !== 'string' || !decision.grant_id ||
-        decision.scope !== 'agent' || decision.reason || decision.retry ||
+        decision.reason || decision.retry ||
         (decision.expires_at !== null && Number(decision.expires_at) <= Date.now() / 1000))) {
       throw new Error('invalid allow');
     }

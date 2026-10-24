@@ -29,7 +29,26 @@ it('rejects removed bearer credentials while retaining configured credentials', 
   expect(await response.json()).toEqual({ actor: 'codex' });
 });
 
-it.each([{ retry: true }, { expires_at: 1 }, { scope: 'session' }, { grant_id: true }])('rejects malformed allow %j', async (change) => {
+it.each([
+  { name: 'a standing agent-scope allow', change: {} },
+  { name: 'a session-scope allow', change: { scope: 'session', expires_at: Math.floor(Date.now() / 1000) + 300 } },
+  { name: 'a time-limited agent-scope allow', change: { expires_at: Math.floor(Date.now() / 1000) + 300 } },
+  { name: 'an allow with additional decision fields', change: { covered_by: 'agent', standing: true, overridden: false } },
+])('asks at session scope with agent fallback and honors $name', async ({ change }) => {
+  const authority = vi.fn(async () => new Response(JSON.stringify({ ...allow, ...change })));
+  vi.stubGlobal('fetch', authority);
+  const app = new Hono<AppEnv>();
+  app.post('/mcp', makeBearerAuth(config), (c) => c.json({ actor: c.get('identity') }));
+  const response = await app.request('/mcp', { method: 'POST', headers: { 'nebartva-request': attestation('{}') }, body: '{}' });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ actor: 'writer' });
+  const [url, init] = authority.mock.calls[0] as unknown as [string, RequestInit];
+  expect(url).toBe('https://authority.example/v1/request-authorize');
+  expect(JSON.parse(init.body as string).capability).toEqual({ type: 'agora.access', payload: { resource: 'agora' }, scope: 'session', allow_agent_fallback: true });
+});
+
+it.each([{ retry: true }, { expires_at: 1 }, { grant_id: true }, { grant_id: '' }, { grant_id: undefined },
+  { version: 'wrong' }, { expires_at: 'never' }])('rejects malformed allow %j', async (change) => {
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ...allow, ...change }))));
   const app = new Hono<AppEnv>();
   app.post('/mcp', makeBearerAuth(config), (c) => c.json({ actor: c.get('identity') }));

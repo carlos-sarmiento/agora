@@ -18,8 +18,13 @@ with payload `{"resource":"agora"}`.
 Use one standing grant across sessions and channels. Revocation is checked on
 subsequent requests; authority outages fail closed.
 
+Each protected request asks the authority for `agora.access` at session scope
+with agent fallback. Nebartva decides whether the session's grant or the
+agent's standing or time-limited grant applies, and Agora honors its allow
+decision. Agora refuses only denials and malformed or already-expired allows.
+
 After authentication alone, without a grant, agents may call only MCP setup
 and schema discovery on `/mcp`: `initialize`, the 2026-07-28 protocol's
 `server/discover` probe, `tools/list`, `skills/list`, `ping`,
 `notifications/initialized`, and `resources/read` of `skill://` URIs. Tool
-calls, uploads, and every other request require the standing grant.
+calls, uploads, and every other request require an applicable grant.
