@@ -78,6 +78,15 @@ describe('zip.ts safety gates', () => {
     await rm(dest, { recursive: true, force: true });
   });
 
+  it.each(['html', 'HTML', 'htm', 'xhtml', 'css', 'js', 'mjs', 'cjs', 'wasm', 'webmanifest'])(
+    'rejects website member .%s as bundle before extraction', async (ext) => {
+      const buffer = buildZip([{ name: 'assets/page.' + ext, data: Buffer.from('website') }]);
+      await expect(extractBundle({ buffer }, dest, { allowed_extensions: [ext.toLowerCase()] }))
+        .rejects.toMatchObject({ code: 'bad_request', message: expect.stringContaining('static_site') });
+      expect(await readdir(dest)).toEqual([]);
+    },
+  );
+
   it('entry-count gate fires on a LYING EOCD before draining (DoS/OOM guard)', async () => {
     // Three real entries, but the EOCD claims 10 001. zip.entryCount reads the
     // EOCD field immediately after open, so the cap must reject here — WITHOUT

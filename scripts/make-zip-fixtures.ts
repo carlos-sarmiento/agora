@@ -188,6 +188,8 @@ async function main(): Promise<void> {
     ]),
   );
 
+  await write('documents.zip', buildZip([{ name: 'notes.txt', data: Buffer.from('Notes') }]));
+
   // empty.zip — bare EOCD (PK\x05\x06). Magic bytes are not PK\x03\x04 ⇒ not_a_zip.
   await write('empty.zip', buildEmptyZip());
 

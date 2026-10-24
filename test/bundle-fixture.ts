@@ -1,5 +1,5 @@
 // Synthetic-only browser fixture. No production credentials or data are used.
-import { createServer } from "node:http";
+import { createServer, request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -22,12 +22,14 @@ export async function startBundleFixture(
     host?: string;
     publicUrl?: string;
     faviconAuthTrap?: boolean;
+    staticServing?: boolean;
   } = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), "agora-bundle-browser-")),
     repoDir = join(root, "repo");
   await mkdir(repoDir);
   const config: Config = {
+    static_base_url: opts.staticServing ? "http://localhost" : undefined,
     base_url: opts.publicUrl ?? "http://localhost",
     port: 8700,
     data_dir: root,
@@ -125,7 +127,7 @@ document.fonts.load('16px Fixture').then(f=>{document.getElementById('font').tex
         name,
         description: "Synthetic browser verification only",
         ttl_days: 7,
-        kind: "bundle",
+        kind: "static_site",
         overwrite,
         bundleStaged: { binPath: bin, claimedPath: claimed },
       },
@@ -225,29 +227,44 @@ document.fonts.load('16px Fixture').then(f=>{document.getElementById('font').tex
         res.end("Synthetic unauthenticated icon challenge");
         return;
       }
+      if (opts.staticServing && req.headers.cookie !== 'fixture_session=authenticated') {
+        res.statusCode = 401;
+        res.end('Synthetic login required');
+        return;
+      }
       const chunks: Buffer[] = [];
       for await (const c of req) chunks.push(Buffer.from(c));
       const body = Buffer.concat(chunks);
       const headers = new Headers();
+      if (opts.staticServing && req.headers.host) headers.set("host", req.headers.host);
       headers.set("x-forwarded-user", "synthetic-browser");
       if (req.headers.origin) headers.set("origin", req.headers.origin);
       if (req.headers["content-type"])
         headers.set("content-type", req.headers["content-type"]);
-      const response = await fetch(inner + (req.url ?? "/"), {
-        method: req.method ?? "GET",
-        headers,
-        body: body.length ? body : undefined,
-        redirect: "manual",
+      const response = await new Promise<{ status: number; headers: import('node:http').IncomingHttpHeaders; body: Buffer }>((resolve, reject) => {
+        // A real reverse proxy preserves Host and range/conditional headers.
+        // Node's fetch can replace Host, masking the origin routing boundary.
+        for (const name of ['range', 'if-range']) {
+          const value = req.headers[name];
+          if (typeof value === 'string') headers.set(name, value);
+        }
+        const upstream = httpRequest(inner + (req.url ?? '/'), {
+          method: req.method ?? 'GET', headers: Object.fromEntries(headers),
+        }, (reply) => {
+          const parts: Buffer[] = [];
+          reply.on('data', part => parts.push(Buffer.from(part)));
+          reply.on('error', reject);
+          reply.on('end', () => resolve({ status: reply.statusCode!, headers: reply.headers, body: Buffer.concat(parts) }));
+        });
+        upstream.on('error', reject);
+        upstream.end(body.length ? body : undefined);
       });
-      requests.push({
-        path: (req.url ?? "/").slice(0, 300),
-        method: req.method ?? "GET",
-        status: response.status,
-      });
+      requests.push({ path: (req.url ?? '/').slice(0, 300), method: req.method ?? 'GET', status: response.status });
       if (requests.length > 500) requests.shift();
       res.statusCode = response.status;
-      for (const [name, value] of response.headers) res.setHeader(name, value);
-      res.end(Buffer.from(await response.arrayBuffer()));
+      for (const [name, value] of Object.entries(response.headers))
+        if (value !== undefined) res.setHeader(name, value);
+      res.end(response.body);
     } catch {
       res.statusCode = 500;
       res.end("Synthetic fixture request failed");
@@ -259,8 +276,12 @@ document.fonts.load('16px Fixture').then(f=>{document.getElementById('font').tex
   const outer = proxy.address() as AddressInfo;
   const base = `http://127.0.0.1:${outer.port}`;
   if (!opts.publicUrl) config.base_url = base;
+  const staticBase = `http://localhost:${outer.port}`;
+  if (opts.staticServing) config.static_base_url = staticBase;
   return {
     base,
+    staticBase,
+    agentToken: config.agents[0]!.token,
     inner,
     files,
     publish,

@@ -8,7 +8,7 @@
 //   slip         ⇒ zip_unsafe (yauzl rejects `../evil.txt`)
 //   bomb-count   ⇒ zip_unsafe (10 001 > 10 000 entry cap)
 //   forbidden-ext⇒ forbidden_extension (x.exe not whitelisted)
-//   no-index     ⇒ publishes; root serves 404; subpaths serve
+//   no-index     ⇒ static_site rejects without consuming the handle
 //   empty        ⇒ not_a_zip (PK\x05\x06, not PK\x03\x04)
 //   perf-report  ⇒ bundle name WITHOUT extension publishes
 //   kind auto, extensionless name ⇒ forbidden_extension
@@ -102,7 +102,9 @@ async function teardown(ctx: Ctx): Promise<void> {
 }
 
 /** POST /mcp tools/call → parsed inner tool-result JSON. */
-async function call(base: string, name: string, args: unknown): Promise<any> {
+async function call(base: string, name: string, args: any): Promise<any> {
+  if (name === 'publish_artifact' && args.kind === 'static_site' && !Object.hasOwn(args, 'base_path'))
+    args = { ...args, base_path: `/${args.project.trim().toLowerCase()}/${args.name.trim().toLowerCase()}/` };
   const res = await fetch(`${base}/mcp`, {
     method: 'POST',
     headers: {
@@ -130,7 +132,7 @@ async function publishBundle(
     project,
     name,
     upload_handle: await upload(base, buf),
-    kind: 'bundle',
+    kind: 'static_site',
     description: `bundle ${name}`,
     ...extra,
   });
@@ -156,10 +158,10 @@ describe('P3 gate — bundle publish + zip safety', () => {
     await teardown(ctx);
   });
 
-  it('ok-site: publishes as kind bundle, size = sum of files, HTML content-type', async () => {
+  it('ok-site: publishes as kind static_site, size = sum of files, HTML content-type', async () => {
     const r = await publishBundle(ctx.base, 'proj', 'site', 'ok-site.zip');
     expect(r.error).toBeUndefined();
-    expect(r.kind).toBe('bundle');
+    expect(r.kind).toBe('static_site');
     // size_bytes = sum of the four extracted files, not the zip size.
     expect(r.size_bytes).toBeGreaterThan(0);
     const got = await call(ctx.base, 'get_artifact', { project: 'proj', name: 'site' });
@@ -200,7 +202,7 @@ describe('P3 gate — bundle publish + zip safety', () => {
     // the whitelist check — otherwise its extensionless name ⇒ forbidden_extension.
     const r = await publishBundle(ctx.base, 'proj', 'dirs', 'ok-site.zip');
     expect(r.error).toBeUndefined();
-    expect(r.kind).toBe('bundle');
+    expect(r.kind).toBe('static_site');
 
     // A file that lived under the directory entry serves normally.
     const css = await fetch(`${ctx.base}/proj/dirs/assets/site.css`);
@@ -231,6 +233,80 @@ describe('P3 gate — bundle publish + zip safety', () => {
     expect(res.status).toBe(404);
   });
 
+  it('rejects website bundles without consuming the handle; retry as static_site succeeds', async () => {
+    const handle = await upload(ctx.base, await fixture('ok-site.zip'));
+    const args = { project: 'proj', name: 'intent', upload_handle: handle, description: 'Explicit site' };
+    const before = ctx.store.list().length;
+    const rejected = await call(ctx.base, 'publish_artifact', { ...args, kind: 'bundle' });
+    expect(rejected.error).toBe('bad_request');
+    expect(rejected.message).toContain('static_site');
+    expect(ctx.staging.get(handle)).toBeDefined();
+    expect(ctx.store.list()).toHaveLength(before);
+    expect(existsSync(join(ctx.repoDir, 'proj', 'intent'))).toBe(false);
+    const site = await call(ctx.base, 'publish_artifact', { ...args, kind: 'static_site' });
+    expect(site.kind).toBe('static_site');
+    expect(site.base_path).toBe('/proj/intent/');
+    expect(ctx.staging.get(handle)).toBeUndefined();
+    expect((await call(ctx.base, 'get_artifact', {project: 'proj', name: 'intent'})).base_path).toBe('/proj/intent/');
+    await ctx.store.rebuildIndex();
+    expect(ctx.store.get('proj', 'intent')?.kind).toBe('static_site');
+  });
+
+  it('a rejected website bundle overwrite preserves the existing site and its Git commit', async () => {
+    await publishBundle(ctx.base, 'proj', 'safe', 'ok-site.zip');
+    const before = execFileSync('git', ['-C', ctx.repoDir, 'rev-parse', 'HEAD'], {encoding: 'utf8'});
+    const handle = await upload(ctx.base, await fixture('no-index.zip'));
+    const result = await call(ctx.base, 'publish_artifact', {
+      project: 'proj', name: 'safe', kind: 'bundle', overwrite: true, upload_handle: handle,
+    });
+    expect(result.error).toBe('bad_request');
+    expect(ctx.staging.get(handle)).toBeDefined();
+    expect(ctx.store.get('proj', 'safe')?.kind).toBe('static_site');
+    expect(execFileSync('git', ['-C', ctx.repoDir, 'rev-parse', 'HEAD'], {encoding: 'utf8'})).toBe(before);
+    expect(await (await fetch(ctx.base + '/proj/safe/')).text()).toContain('ok-site');
+  });
+
+  it.each([undefined, '/', '/proj/other/', '/proj/intent', 'https://site.test/proj/intent/'])('rejects absent or mismatched base_path %s', async (base_path) => {
+    const handle = await upload(ctx.base, await fixture('ok-site.zip'));
+    const result = await call(ctx.base, 'publish_artifact', {
+      project: 'proj', name: 'intent', kind: 'static_site', base_path,
+      description: 'Wrong base', upload_handle: handle,
+    });
+    expect(result.error).toBe('bad_request');
+    expect(result.message).toContain('/proj/intent/');
+    expect(ctx.staging.get(handle)).toBeDefined();
+  });
+
+  it('keeps non-website bundles and ordinary ZIP downloads available', async () => {
+    const documents = await publishBundle(ctx.base, 'proj', 'docs', 'documents.zip', { kind: 'bundle' });
+    expect(documents.kind).toBe('bundle');
+    expect(await (await fetch(ctx.base + '/proj/docs/notes.txt')).text()).toBe('Notes');
+    const download = await publishBundle(ctx.base, 'proj', 'source.zip', 'ok-site.zip', { kind: 'auto' });
+    expect(download.kind).toBe('file');
+    expect((await fetch(ctx.base + '/proj/source.zip')).headers.get('content-disposition')).toContain('attachment');
+  });
+
+  it('retires legacy website bundle execution without changing stored files', async () => {
+    await publishBundle(ctx.base, 'proj', 'legacy', 'ok-site.zip');
+    const sidecar = join(ctx.repoDir, '.index', 'proj', 'legacy.json');
+    const meta = JSON.parse(await readFile(sidecar, 'utf8'));
+    meta.kind = 'bundle';
+    await writeFile(sidecar, JSON.stringify(meta));
+    // Commit synthetic legacy metadata before recovery, as an old installation would have.
+    execFileSync('git', ['-C', ctx.repoDir, 'add', '.index/proj/legacy.json']);
+    execFileSync('git', ['-C', ctx.repoDir, 'commit', '-m', 'Synthetic legacy bundle']);
+    await ctx.store.rebuildIndex();
+    for (const path of ['/', '/index.html?raw=1', '/assets/site.css']) {
+      const r = await fetch(ctx.base + '/proj/legacy' + path);
+      expect(r.status).toBe(409);
+      expect(await r.text()).toContain('static_site');
+    }
+    expect(await readFile(join(ctx.repoDir, 'proj/legacy/index.html'), 'utf8')).toContain('ok-site');
+    const replacement = await publishBundle(ctx.base, 'proj', 'legacy', 'ok-site.zip', { overwrite: true });
+    expect(replacement.kind).toBe('static_site');
+    expect((await fetch(ctx.base + '/proj/legacy/')).status).toBe(200);
+  });
+
   it('slip ⇒ zip_unsafe', async () => {
     const r = await publishBundle(ctx.base, 'proj', 'slip', 'slip.zip');
     expect(r.error).toBe('zip_unsafe');
@@ -246,19 +322,11 @@ describe('P3 gate — bundle publish + zip safety', () => {
     expect(r.error).toBe('forbidden_extension');
   });
 
-  it('no-index: publishes; root serves 404; subpaths serve', async () => {
+  it('static_site without a root index.html is rejected', async () => {
     const r = await publishBundle(ctx.base, 'proj', 'noidx', 'no-index.zip');
-    expect(r.error).toBeUndefined();
-    expect(r.kind).toBe('bundle');
-
-    const root = await fetch(`${ctx.base}/proj/noidx/`);
-    expect(root.status).toBe(404);
-
-    const page = await fetch(`${ctx.base}/proj/noidx/page.html`);
-    expect(page.status).toBe(200);
-    expect(page.headers.get('content-type')).toBe('text/html; charset=utf-8');
-    const css = await fetch(`${ctx.base}/proj/noidx/assets/site.css`);
-    expect(css.status).toBe(200);
+    expect(r.error).toBe('bad_request');
+    expect(r.message).toContain('index.html');
+    expect(ctx.store.get('proj', 'noidx')).toBeUndefined();
   });
 
   it('empty ⇒ not_a_zip (PK\\x05\\x06 magic)', async () => {
@@ -269,7 +337,7 @@ describe('P3 gate — bundle publish + zip safety', () => {
   it('bundle name WITHOUT extension (perf-report) publishes', async () => {
     const r = await publishBundle(ctx.base, 'proj', 'perf-report', 'ok-site.zip');
     expect(r.error).toBeUndefined();
-    expect(r.kind).toBe('bundle');
+    expect(r.kind).toBe('static_site');
     const root = await fetch(`${ctx.base}/proj/perf-report/`);
     expect(root.status).toBe(200);
   });
@@ -280,7 +348,7 @@ describe('P3 gate — bundle publish + zip safety', () => {
       project: 'proj',
       name: 'notzip',
       upload_handle: handle,
-      kind: 'bundle',
+      kind: 'static_site',
       description: 'nope',
     });
     expect(r.error).toBe('not_a_zip');
@@ -329,11 +397,11 @@ describe('P3 gate — staged bundles + overwrite transitions', () => {
       project: 'proj',
       name: 'staged-site',
       upload_handle: handle,
-      kind: 'bundle',
+      kind: 'static_site',
       description: 'staged bundle',
     });
     expect(r.error).toBeUndefined();
-    expect(r.kind).toBe('bundle');
+    expect(r.kind).toBe('static_site');
 
     const root = await fetch(`${ctx.base}/proj/staged-site/`);
     expect(root.status).toBe(200);
@@ -355,7 +423,7 @@ describe('P3 gate — staged bundles + overwrite transitions', () => {
         project: 'race',
         name: 'siteA',
         upload_handle: handle,
-        kind: 'bundle',
+        kind: 'static_site',
         description: 'first',
         overwrite: true,
       }),
@@ -363,7 +431,7 @@ describe('P3 gate — staged bundles + overwrite transitions', () => {
         project: 'race',
         name: 'siteB',
         upload_handle: handle,
-        kind: 'bundle',
+        kind: 'static_site',
         description: 'second',
         overwrite: true,
       }),
@@ -389,7 +457,7 @@ describe('P3 gate — staged bundles + overwrite transitions', () => {
       project: 'proj',
       name: 'bad',
       upload_handle: handle,
-      kind: 'bundle',
+      kind: 'static_site',
       description: 'will fail validation',
     });
     expect(r.error).toBe('zip_unsafe');
@@ -403,7 +471,7 @@ describe('P3 gate — staged bundles + overwrite transitions', () => {
       project: 'proj',
       name: 'bad',
       upload_handle: handle,
-      kind: 'bundle',
+      kind: 'static_site',
       description: 'retry',
     });
     expect(r2.error).toBe('zip_unsafe');
@@ -416,7 +484,7 @@ describe('P3 gate — staged bundles + overwrite transitions', () => {
       project: 'proj',
       name: 'fx',
       upload_handle: handle,
-      kind: 'bundle',
+      kind: 'static_site',
       description: 'forbidden',
     });
     expect(r.error).toBe('forbidden_extension');
@@ -441,7 +509,7 @@ describe('P3 gate — staged bundles + overwrite transitions', () => {
     // Overwrite with a bundle of the same name.
     const b = await publishBundle(ctx.base, 'proj', 'flip.txt', 'ok-site.zip', { overwrite: true });
     expect(b.error).toBeUndefined();
-    expect(b.kind).toBe('bundle');
+    expect(b.kind).toBe('static_site');
 
     // Now it redirects + serves index.html; the old file path is a directory.
     const redir = await fetch(`${ctx.base}/proj/flip.txt`, { redirect: 'manual' });

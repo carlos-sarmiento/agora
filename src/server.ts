@@ -21,7 +21,7 @@ import { registerWebRoutes } from './routes/web.js';
 import { notFoundPage } from './templates/notfound.js';
 import { buildMcpServer, type McpDeps } from './mcp-tools.js';
 
-export type AppEnv = { Bindings: HttpBindings; Variables: { identity: string; human?: boolean; rawArtifact?: boolean; uploadDigest?: string } };
+export type AppEnv = { Bindings: HttpBindings; Variables: { identity: string; human?: boolean; rawArtifact?: boolean; staticOrigin?: boolean; uploadDigest?: string } };
 
 export interface ServerDeps {
   config: Config;
@@ -90,6 +90,19 @@ export function buildApp(deps: ServerDeps): BuiltApp {
   const bearerAuth = makeBearerAuth(config);
   const knowledge = new Knowledge(store, config);
   app.use('*', async (c, next) => {
+    const staticOrigin = config.static_base_url !== undefined &&
+      new URL(c.req.url).host === new URL(config.static_base_url).host;
+    c.set('staticOrigin', staticOrigin);
+    if (staticOrigin) {
+      // This hostname must never expose the library, APIs, upload or MCP,
+      // even to authenticated clients. Do not trust X-Forwarded-Host.
+      const [project, name] = c.req.path.split('/').slice(1, 3);
+      if (!['GET', 'HEAD'].includes(c.req.method) ||
+          !project || !name || store.get(project, name)?.kind !== 'static_site') {
+        return c.text('Not found', 404);
+      }
+    }
+
     if (['/mcp','/upload','/grants/validate'].includes(c.req.path)) return next();
     if (c.req.path === '/healthz' && config.browser_auth) return c.json({status:'ok'});
     if (c.req.header('authorization')) {
@@ -108,7 +121,11 @@ export function buildApp(deps: ServerDeps): BuiltApp {
     if (config.browser_auth && c.get('rawArtifact') && (/^(text\/html|image\/svg\+xml)(;|$)/.test(c.res.headers.get('content-type') ?? ''))) {
       // Rich artifacts can execute scripts, but cannot inherit the library's
       // authenticated origin and mutate the collection through browser APIs.
-      c.header('Content-Security-Policy', 'sandbox allow-scripts allow-downloads allow-forms allow-popups');
+      c.header('Content-Security-Policy', 'sandbox allow-scripts allow-downloads allow-forms allow-popups' + (staticOrigin ? ' allow-same-origin' : ''));
+    }
+    if (staticOrigin) {
+      c.header('X-Content-Type-Options', 'nosniff');
+      c.header('Referrer-Policy', 'no-referrer');
     }
     if (config.browser_auth) c.header('Cache-Control','private, no-store');
   });
@@ -129,7 +146,7 @@ export function buildApp(deps: ServerDeps): BuiltApp {
   // Web viewer + dashboard, /healthz, and the special routes
   // (/favicon.ico, /robots.txt, bare /{project}) — all live in routes/web.ts.
   registerKnowledgeRoutes(app, knowledge);
-  registerWebRoutes(app, { store, gitops, staging, sweeper, repoDir, now, knowledge });
+  registerWebRoutes(app, { store, gitops, staging, sweeper, repoDir, now, knowledge, get staticBaseUrl() { return config.static_base_url; }, protectedBrowser: !!config.browser_auth });
 
   // Fallback 404 = the page (unknown route, no name segment, etc.).
   app.notFound((c) => {

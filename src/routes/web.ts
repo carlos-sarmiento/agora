@@ -5,7 +5,7 @@
 // Every artifact page + raw response sends Cache-Control: no-cache.
 
 import { createReadStream, existsSync, statSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { readFile, realpath } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { join, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
@@ -29,7 +29,7 @@ import { codePage } from '../templates/code.js';
 import { mediaPage } from '../templates/media.js';
 import { galleryPage } from '../templates/gallery.js';
 import { esc } from '../templates/layout.js';
-import { BundleRenderError, EMBEDDED_BUNDLE_FAVICON, renderBundleHtml } from '../bundle-render.js';
+import { WEBSITE_EXTENSIONS } from '../zip.js';
 
 /** Code-viewer extensions and the 512 KB threshold. */
 const CODE_VIEW_EXTS: ReadonlySet<string> = new Set(['txt', 'json', 'csv', 'js', 'css']);
@@ -40,6 +40,8 @@ const AUDIO_EXTS: ReadonlySet<string> = new Set(['mp3', 'wav']);
 
 export interface WebDeps {
   knowledge?: Knowledge;
+  staticBaseUrl?: string;
+  protectedBrowser?: boolean;
   store: Store;
   gitops: GitOps;
   staging: Staging;
@@ -193,15 +195,15 @@ export function registerWebRoutes(app: Hono<AppEnv>, deps: WebDeps): void {
 
     // (3) ?raw=1 BEFORE any redirect. Bundle root + raw ⇒ 404.
     if (raw) {
-      if (meta.kind === 'bundle') return notFound(c);
+      if (meta.kind === 'bundle' || meta.kind === 'static_site') return notFound(c);
       const abs = store.artifactAbs(project, name);
       if (!fileExists(abs)) return missingBacking(c, project, name);
       return serveRaw(c, abs, name, 'inline');
     }
 
     // (4) bundle redirect: bundle root ⇒ 302 to trailing-slash form.
-    if (meta.kind === 'bundle') {
-      return c.redirect(`/${project}/${name}/`, 302);
+    if (meta.kind === 'bundle' || meta.kind === 'static_site') {
+      return c.redirect(`${meta.kind === 'static_site' ? deps.staticBaseUrl ?? '' : ''}/${project}/${name}/${new URL(c.req.url).search}`, 302);
     }
 
     // (5) viewer routing for single files.
@@ -225,7 +227,7 @@ export function registerWebRoutes(app: Hono<AppEnv>, deps: WebDeps): void {
     const encodedSub = segments.slice(2).join('/');
 
     // A non-bundle with a trailing slash (no real subpath) ⇒ 301 canonical.
-    if (meta.kind !== 'bundle') {
+    if (meta.kind !== 'bundle' && meta.kind !== 'static_site') {
       if (encodedSub === '') return c.redirect(`/${project}/${name}`, 301);
       return notFound(c);
     }
@@ -237,59 +239,68 @@ export function registerWebRoutes(app: Hono<AppEnv>, deps: WebDeps): void {
       return notFound(c); // malformed percent-encoding ⇒ 404, not 500
     }
 
-    // Empty subpath ⇒ bundle root ⇒ serve index.html if present, else 404.
-    const rel = sub === '' ? 'index.html' : sub;
-    const artifactDir = resolve(join(repoDir, project, name));
-    const abs = resolve(join(artifactDir, rel));
-
-    // defense in depth: the resolved path must stay under the artifact
-    // dir. No directory listings — a directory or a missing file both 404.
-    if (abs !== artifactDir && !abs.startsWith(artifactDir + sep)) return notFound(c);
-    if (!existsSync(abs) || !statSync(abs).isFile()) return notFound(c);
-
-    // Preserve the original members and their URLs. HTML viewing embeds only
-    // bundle-local dependencies so scripts can work in the opaque-origin CSP
-    // sandbox without cross-origin asset/data requests. ?raw=1 retains the
-    // original representation; all non-HTML members still stream unchanged.
-    c.set("rawArtifact", true);
-    if (extOf(rel) === "html" && c.req.query("raw") !== "1") {
-      try {
-        // Take a consistent generation under the same mutex as publication.
-        // No persistent generated cache: every view reflects the current files,
-        // and a concurrent overwrite cannot mix old and new dependencies.
-        const rendered = await gitops.withMutex(async () => {
-          if (store.get(project, name)?.kind !== "bundle" || !fileExists(abs))
-            return null;
-          return renderBundleHtml({ rootDir: artifactDir, entryPath: rel });
-        });
-        if (rendered === null) return notFound(c);
-        c.header(
-          "Content-Disposition",
-          `inline; filename="${cdFilename(basename(rel))}"`,
-        );
-        c.header("Cache-Control", "no-cache");
-        return c.body(rendered.html, 200, { 'Content-Type': mimeFor('html') });
-      } catch (error) {
-        const message =
-          error instanceof BundleRenderError
-            ? error.message
-            : "The bundle could not be rendered safely. Its original files are unchanged.";
-        if (!(error instanceof BundleRenderError))
-          console.error("bundle rendering failed", error);
-        const rawUrl = `${c.req.path}?raw=1`;
-        c.header("Cache-Control", "no-cache");
-        return c.html(
-          `<!doctype html><html lang="en"><meta charset="utf-8"><title>Bundle rendering unavailable</title><link rel="icon" href="${EMBEDDED_BUNDLE_FAVICON}"><h1>Bundle rendering unavailable</h1><p>${esc(message)}</p><p>Use bundle-local CSS, JavaScript and data, or publish a self-contained HTML report. Browser storage and authenticated library APIs remain unavailable in the sandbox.</p><p><a href="${esc(rawUrl)}">View original HTML</a> (the original may have the same browser restrictions).</p></html>`,
-          422,
-        );
-      }
+    if (meta.kind === 'static_site' && deps.staticBaseUrl && !c.get('staticOrigin')) {
+      return c.redirect(deps.staticBaseUrl + c.req.path + new URL(c.req.url).search, 302);
     }
-    c.header('Content-Type', mimeFor(extOf(rel)));
-    c.header('Content-Disposition', `inline; filename="${cdFilename(basename(rel))}"`);
-    c.header('Cache-Control', 'no-cache');
-    const nodeStream = createReadStream(abs);
-    return c.body(Readable.toWeb(nodeStream) as ReadableStream);
+
+    // Serve directory indexes with canonical slashes, preserving query strings
+    // and member spelling. Never list directories or follow symlinks.
+    if (sub.includes('\0') || sub.includes('\\')) return notFound(c);
+    let rel = sub === '' ? 'index.html' : sub;
+    const artifactDir = resolve(join(repoDir, project, name));
+    let abs = resolve(artifactDir, rel);
+    if (abs !== artifactDir && !abs.startsWith(artifactDir + sep)) return notFound(c);
+    try {
+      if (await realpath(artifactDir) !== artifactDir || await realpath(abs) !== abs)
+        return notFound(c);
+      if (statSync(abs).isDirectory()) {
+        if (!c.req.path.endsWith('/'))
+          return c.redirect(c.req.path + '/' + new URL(c.req.url).search, 302);
+        rel = rel.replace(/\/$/, '') + '/index.html';
+        abs = resolve(artifactDir, rel);
+        if (await realpath(abs) !== abs) return notFound(c);
+      }
+      if (!statSync(abs).isFile()) return notFound(c);
+    } catch { return notFound(c); }
+
+    if (meta.kind === 'bundle' && WEBSITE_EXTENSIONS.has(extOf(rel))) {
+      return c.text('This legacy bundle contains website files. Republish its ZIP with kind: static_site and base_path: /' + project + '/' + name + '/. The embedded viewer has been retired.', 409);
+    }
+    if (meta.kind === 'static_site' && deps.protectedBrowser && !c.get('staticOrigin')) {
+      return c.text('Static site hosting requires an authenticated static_base_url on a dedicated hostname.', 503);
+    }
+    c.set('rawArtifact', true);
+    return serveBundleFile(c, abs, rel);
   });
+}
+
+/** Byte-preserving static responses, including media seeking and HEAD. */
+function serveBundleFile(c: Context<AppEnv>, abs: string, rel: string): Response {
+  const size = statSync(abs).size;
+  c.header('Content-Type', mimeFor(extOf(rel)));
+  c.header('Content-Disposition', `inline; filename="${cdFilename(basename(rel))}"`);
+  c.header('Cache-Control', 'no-cache');
+  c.header('X-Content-Type-Options', 'nosniff');
+  c.header('Accept-Ranges', 'bytes');
+  let start = 0, end = size - 1;
+  let partial = false;
+  // Without a matching validator, If-Range means send the full representation.
+  const range = c.req.method === 'GET' && !c.req.header('if-range')
+    ? /^bytes=(\d*)-(\d*)$/.exec(c.req.header('range') ?? '') : null;
+  if (range && (range[1] || range[2])) {
+    start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]));
+    end = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end || start >= size) {
+      c.header('Content-Range', `bytes */${size}`);
+      return c.body(null, 416);
+    }
+    partial = true;
+    c.header('Content-Range', `bytes ${start}-${end}/${size}`);
+  }
+  c.header('Content-Length', String(Math.max(0, end - start + 1)));
+  if (c.req.method === 'HEAD' || size === 0) return c.body(null, 200);
+  const stream = createReadStream(abs, { start, end });
+  return c.body(Readable.toWeb(stream) as ReadableStream, partial ? 206 : 200);
 }
 
 function uniqueZipFolder(group: string, used: Set<string>): string {

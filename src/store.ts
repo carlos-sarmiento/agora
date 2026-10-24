@@ -259,7 +259,7 @@ export class Store {
     return this.gitops.withMutex(async () => {
       const meta = this.get(project, name);
       if (!meta) throw new ArtifactError('not_found', 'Document not found');
-      if (meta.kind === 'bundle') throw new ArtifactError('bad_request', 'Use the bundle viewing URL');
+      if (meta.kind === 'bundle' || meta.kind === 'static_site') throw new ArtifactError('bad_request', 'Use the artifact viewing URL for bundles and static sites');
       if (meta.size_bytes > maxBytes) throw new ArtifactError('bad_request', 'Document exceeds extraction limit');
       const bytes = await readFile(this.artifactAbs(project, name));
       return { meta: { ...meta }, bytes, revision: this.revision(meta, bytes) };
@@ -555,7 +555,7 @@ export class Store {
 
   /** `.md` ⇒ markdown, every other whitelisted ext ⇒ file. */
   private kindFor(name: string, kind: ArtifactKind | undefined): ArtifactKind {
-    if (kind === 'bundle') return 'bundle';
+    if (kind === 'bundle' || kind === 'static_site') return kind;
     return extOf(name) === 'md' ? 'markdown' : 'file';
   }
 
@@ -583,7 +583,7 @@ export class Store {
         );
       }
       if (input.expected_revision !== undefined) {
-        if (!live || !existing || existing.kind === 'bundle') throw new ArtifactError('conflict', 'Document changed or was deleted');
+        if (!live || !existing || (existing.kind === 'bundle' || existing.kind === 'static_site')) throw new ArtifactError('conflict', 'Document changed or was deleted');
         const bytes = await readFile(this.artifactAbs(input.project, input.name));
         if (this.revision(existing, bytes) !== input.expected_revision) throw new ArtifactError('conflict', 'Stale revision; read the document again', existing);
         if (input.edits) {
@@ -615,9 +615,9 @@ export class Store {
       const staged = 'staged' in input ? input.staged : undefined;
       const contentBuf = 'content' in input ? input.content : undefined;
       const bundleStaged = 'bundleStaged' in input ? input.bundleStaged : undefined;
-      // A staged-bundle ContentSource always means the bundle kind — the source
-      // and the stored kind are one invariant, independent of input.kind.
-      const kind = bundleStaged !== undefined ? 'bundle' : this.kindFor(input.name, input.kind);
+      // Archive transport is shared, but website intent is explicit in the
+      // stored kind and controls validation and serving.
+      const kind = bundleStaged !== undefined ? (input.kind === 'static_site' ? 'static_site' : 'bundle') : this.kindFor(input.name, input.kind);
 
       const nowIso = new Date(t).toISOString();
 
@@ -682,9 +682,10 @@ export class Store {
             { path: bundleStaged.claimedPath },
             abs,
             this.config,
+            kind === 'static_site' ? 'static_site' : 'bundle',
           );
           sizeBytes = extracted;
-          contentType = 'text/html; charset=utf-8';
+          contentType = kind === 'static_site' ? 'text/html; charset=utf-8' : 'application/octet-stream';
         } else {
           sizeBytes = staged ? staged.sizeBytes : contentBuf!.byteLength;
           contentType = mimeFor(extOf(input.name));

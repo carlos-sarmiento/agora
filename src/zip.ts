@@ -32,8 +32,11 @@ const MAX_TOTAL_UNCOMPRESSED = 4 * 1024 * 1024 * 1024; // 4 GB
 const MAX_ENTRY_COUNT = 10_000;
 const MAX_SINGLE_ENTRY = 1 * 1024 * 1024 * 1024; // 1 GB
 
+/** Website files require the explicit static_site publication contract. */
+export const WEBSITE_EXTENSIONS = new Set(['html', 'htm', 'xhtml', 'css', 'js', 'mjs', 'cjs', 'wasm', 'webmanifest']);
+
 /** codes this module raises. */
-export type ZipErrorCode = 'not_a_zip' | 'zip_unsafe' | 'forbidden_extension';
+export type ZipErrorCode = 'not_a_zip' | 'zip_unsafe' | 'forbidden_extension' | 'bad_request';
 
 /** Thrown by bundle validation/extraction; maps 1:1 to a tool error. */
 export class ZipError extends Error {
@@ -190,12 +193,19 @@ export async function extractBundle(
   source: ZipSource,
   destDir: string,
   config: { allowed_extensions: readonly string[] },
+  kind: 'bundle' | 'static_site' = 'bundle',
 ): Promise<{ sizeBytes: number }> {
   const zip = await openZip(source);
   try {
     const entries = await readAllEntries(zip);
     const { files, totalBytes } = validateEntries(entries, config);
 
+    if (kind === 'bundle' && files.some(entry => WEBSITE_EXTENSIONS.has(extOf(entry.fileName)))) {
+      throw new ZipError('bad_request', 'Website files cannot be published as kind: bundle. Retry the same upload_handle with kind: static_site and base_path: /{project}/{name}/, or use kind: auto with a .zip name for an archive download.');
+    }
+    if (kind === 'static_site' && !files.some(entry => entry.fileName === 'index.html')) {
+      throw new ZipError('bad_request', 'static_site requires index.html at the ZIP root. Zip the contents of your build directory, not its containing folder.');
+    }
     await mkdir(destDir, { recursive: true });
     for (const entry of files) {
       const abs = join(destDir, entry.fileName);

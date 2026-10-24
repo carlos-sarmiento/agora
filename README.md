@@ -183,57 +183,103 @@ curl -s -X POST http://localhost:8700/mcp \
 
 `publish_artifact` takes `upload_handle` (from `POST /upload`, ≤ 1 GB) as its
 only content argument. File bytes are not accepted directly in MCP calls.
-`description` is required on first publish. `kind: "bundle"` unpacks an uploaded
-zip into a static site served at the artifact URL. Bundle publication is not
-restricted to reports; ordinary ZIP artifacts remain available with kind auto.
+`description` is required on first publish. Choose `kind: "static_site"` for
+websites, `kind: "bundle"` for extracted non-website file collections, or
+`kind: "auto"` with a `.zip` name for an archive download. Website files
+(HTML/HTM/XHTML, CSS, JS/MJS/CJS, WASM and web manifests) are rejected under
+`bundle`; retry the same upload handle as `static_site`.
 
-### Self-contained bundle HTML views
+### Static websites
 
-HTML members of a bundle have a generated, self-contained default view. Agora
-embeds relative bundle-local CSS (including imports, images and fonts), classic
-JavaScript (preserving native global/defer/async behavior), one ES-module entry
-with static local imports, and local image/audio/video sources. Local JSON,
-CSV and text resources
-are embedded for fetch GET/HEAD calls, including Request objects. This is a
-bounded report viewer, not a general application hosting environment.
+Set `static_base_url` to a dedicated HTTP(S) origin, for example
+`https://sites.example.com`. Route that hostname to the same Agora
+backend, preserving the original `Host` header. When `browser_auth` is enabled,
+enforce OIDC login on **both** hostnames through the trusted proxy. Prefer
+host-only authentication cookies; existing domain-wide SSO cookies must be
+HttpOnly and Secure, never readable by uploaded JavaScript. Production uses
+`sites.example.com` with the existing OIDC gateway. A separate registrable
+domain provides stronger cookie isolation. The
+content host serves only GET/HEAD requests for published static site members; the
+library, APIs, MCP, uploads and application assets are unavailable there.
+Proxy/DNS/certificate setup is required before enabling this setting.
 
-Generated and error views declare an embedded favicon, avoiding browser-UI
-requests to the authenticated app-level favicon. Valid bundle-local and data-URL
-icons are preserved. Missing, remote and service-root icon references use a
-neutral embedded fallback; icon file limits and containment checks still apply.
-Stored originals and the app-level favicon route are unchanged.
+The setting requires a different hostname from `base_url` (a different port is
+insufficient because cookies ignore ports), and HTTPS when the library uses
+HTTPS. Agora uses the request URL's host, never `X-Forwarded-Host`, to select
+the content host. Existing artifact links redirect to the content hostname;
+all relative asset URLs stay there. Both origins retain authentication.
 
-The stored files, stable URLs, indexing and exports are unchanged. Append
-?raw=1 to an HTML member URL (or the trailing-slash bundle root) to view its
-original bytes under the same sandbox. Non-HTML member URLs serve original
-bytes as before. Each generated view is recomputed under the publication mutex
-so a concurrent overwrite cannot mix dependency generations.
+Zip the **contents** of your site directory so `index.html` is at the archive
+root, upload the ZIP, then publish with `kind: "static_site"` and the required
+`base_path`. For example:
 
-Dependencies must remain inside that bundle after URL decoding and realpath
-resolution. No remote fetch, external package resolution or server-side
-evaluation of uploaded JavaScript takes place. Remote/service-root asset
-dependencies, dynamic imports, import.meta, currentScript-dependent external
-scripts, base elements, report-provided CSP meta policies, embedded documents
-and srcset are unsupported. Already embedded data-URL resources are preserved. Use
-relative imports and explicit local assets instead. Browser storage, XHR/worker
-asset loading and authenticated library access are not provided by the viewer.
-The embedded fetch response is an in-memory Response, not an HTTP response with
-a populated response URL. Links may still navigate to other pages normally.
+```json
+{
+  "project": "reports",
+  "name": "energy",
+  "kind": "static_site",
+  "base_path": "/reports/energy/",
+  "upload_handle": "handle-from-upload",
+  "description": "Interactive energy report"
+}
+```
 
-Bounds: 2 MiB per read file, 8 MiB total input, 256 unique read files, 1,024
-scanned entries, 32 directory levels, 20,000 HTML nodes (256 nesting levels),
-64 unique stylesheet/module compilations, 16 MiB aggregate compiler input and
-20 MiB generated HTML. Missing
-or unsupported dependencies and exceeded bounds produce an actionable 422
-viewer with an original-HTML link; they never reject or rewrite a published
-bundle. A standalone HTML report remains the simplest choice.
+`base_path` must exactly match `/{normalized-project}/{normalized-name}/`,
+including the trailing slash. Its presence confirms the build uses that prefix
+or relative asset URLs. Publication returns `base_path`, the stable viewing
+`url`, and a direct `site_url`; get/list metadata also reports `base_path`.
+A missing root `index.html`, wrong base path, or unavailable hosting configuration
+rejects publication without consuming the upload handle. Files are served
+unchanged with their MIME types: HTML, CSS imports, classic scripts, ES modules,
+dynamic imports, `import.meta.url`, fetch, XHR, workers, WebAssembly, images,
+fonts and media use normal browser loading. Nested directories serve their own
+`index.html`, with trailing-slash redirects preserving query strings. Missing
+files return 404; there are no directory listings or automatic SPA fallbacks.
+GET byte ranges support media seeking; HEAD returns headers without a body.
+Symlinks and paths outside the bundle are rejected.
 
-For browser regression verification, scripts/bundle-browser-fixture.ts starts
-a synthetic-only authenticated proxy fixture. scripts/bundle-browser-check.mjs
-connects to the current session browser CDP_BASE_URL and relays only that
-fixture origin to FIXTURE_UPSTREAM (default <http://fixture-upstream>). This checks raw
-versus generated execution with real Chromium CSP/CORS, stored hashes and Git
-state. It neither authenticates to nor changes a production service.
+Use relative asset URLs, or configure your build's base path to
+`/{project}/{name}/`. `/assets/app.js` means the content host's root, not your
+bundle. Compile npm packages before uploading; Agora does not install packages,
+run backend code, or rewrite HTML/JavaScript. External resources remain subject
+to browser CORS and the destination's authentication. Upload size, ZIP safety
+and configured extension limits still apply. Defaults include `.mjs`, `.wasm`,
+`.avif`, `.webmanifest`, `.map`, `.ttf` and `.otf`; deployments that explicitly
+set `allowed_extensions` must add the formats they need.
+
+Content HTML keeps a CSP sandbox but permits its own content origin, so browser
+storage and native asset requests work. All bundles share that content origin
+and its storage; it is separate from the library origin. Uploaded JavaScript
+cannot read or mutate the library through its authenticated browser APIs.
+Standalone HTML on the library origin retains the opaque sandbox.
+`?raw=1` returns the same original bytes on the content host. Responses are
+private/no-store when browser authentication is enabled, so overwrites appear
+on reload. A multi-request page load overlapping an overwrite can span versions;
+use versioned bundle names if you require an immutable site release.
+
+With `browser_auth`, static site publication requires `static_base_url`.
+Without browser authentication, local development may serve static sites on the
+main hostname. The embedded viewer and its rewriting/compilation pipeline have
+been removed; there is no fallback viewer.
+
+Existing website bundles are not silently reclassified. Requests for their
+website members return HTTP 409 with migration instructions. Re-upload their ZIP
+and publish with `kind: "static_site"`, the matching `base_path`, and deliberate
+`overwrite: true` to retain the original project/name and viewing link. Stored
+files are preserved until that explicit replacement. Non-website bundle members
+remain available, and ordinary ZIP downloads are unchanged.
+
+### Browser regression tests
+
+Run `npm ci`, `npx playwright install chromium firefox`, then
+`npm run test:browser`. The Playwright suite uses synthetic repositories and a
+cookie-authenticated proxy on two local hostnames, with no request interception
+or production credentials. Chromium and Firefox exercise native asset loading,
+module workers, WASM, directory navigation, MIME types, ranges, authentication,
+cross-origin library isolation, path containment and overwrite reloads.
+`npm test` also covers ZIP validation, explicit publish kinds and base paths,
+reusable rejected handles, and legacy bundle migration. `npm run typecheck`
+checks application and browser test code.
 
 ## Project memberships and Kazi
 
@@ -365,7 +411,7 @@ Project/folder filtering applies to both methods. Search returns documents and
 excerpts; it does not generate answers.
 
 Markdown, plain text, JSON, CSV, HTML, and PDFs with embedded text are indexed.
-Static bundles index their root `index.html`. Gallery titles and image metadata
+Static sites index their root `index.html`. Gallery titles and image metadata
 are searchable. Other formats retain metadata search. Scanned PDFs require OCR
 which is not included. Extraction is limited to 32 MiB per file, 1,000 PDF pages,
 and two million indexed characters per document. Results report partial or
@@ -395,8 +441,10 @@ The OIDC provider protects viewing, downloads, and the library. The proxy routes
 `/mcp`, `/upload`, and `/grants/validate` paths to application authentication.
 Bearer artifact requests bypass interactive login but still require valid
 application credentials. With human protection enabled, `/healthz` returns
-only readiness status. Rich HTML artifacts use a sandbox that permits scripts
-but does not grant the library's authenticated origin or browser storage.
+only readiness status. Rich HTML artifacts cannot inherit the library's
+authenticated origin. Standalone HTML uses an opaque sandbox; static sites use
+the separate content origin and its storage. Legacy website bundles return
+migration errors.
 
 Production configuration remains in the deployment's configuration repository, with credentials in
 its SOPS overlay. Infrastructure routing remains in the deployment's Ansible task. Release the application, make its updated native configuration

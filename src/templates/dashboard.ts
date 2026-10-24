@@ -17,6 +17,8 @@ function kindIcon(kind: ArtifactMeta['kind']): string {
   switch (kind) {
     case 'markdown':
       return '📄';
+    case 'static_site':
+      return '🌐';
     case 'bundle':
       return '📦';
     default:

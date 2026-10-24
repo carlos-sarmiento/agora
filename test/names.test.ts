@@ -166,11 +166,11 @@ describe('mimeFor (exhaustive)', () => {
 describe('isAllowed', () => {
   const cfgDefault = { allowed_extensions: DEFAULT_ALLOWED_EXTENSIONS };
 
-  it('default whitelist is exactly the list', () => {
+  it('default whitelist includes static web formats', () => {
     expect(DEFAULT_ALLOWED_EXTENSIONS).toEqual([
       'md', 'txt', 'html', 'css', 'js', 'json', 'csv', 'png', 'jpg', 'jpeg',
       'gif', 'webp', 'svg', 'mp4', 'webm', 'mp3', 'wav', 'pdf', 'zip', 'ico',
-      'woff', 'woff2',
+      'woff', 'woff2', 'mjs', 'wasm', 'avif', 'webmanifest', 'map', 'ttf', 'otf',
     ]);
   });
 

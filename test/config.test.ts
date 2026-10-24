@@ -418,3 +418,20 @@ agents:
     }
   });
 });
+
+
+describe('static content origin', () => {
+  it('accepts a separate HTTP(S) hostname and normalizes the origin', () => {
+    expect(loadConfig(writeConfig(HAPPY + '\nstatic_base_url: http://content.localhost:8700/')).static_base_url)
+      .toBe('http://content.localhost:8700');
+  });
+  it.each(['http://localhost:9000', 'http://localhost', 'ftp://content.test',
+    'http://user:secret@content.test', 'http://content.test/path',
+    'http://content.test/?x=1', 'http://content.test/#hash'])('rejects unsafe origin %s', (origin) => {
+    expect(() => loadConfig(writeConfig(HAPPY + '\nstatic_base_url: ' + origin))).toThrow(ConfigError);
+  });
+  it('rejects HTTPS downgrades', () => {
+    expect(() => loadConfig(writeConfig(HAPPY.replace('http://localhost:8700', 'https://agora.test') +
+      '\nstatic_base_url: http://content.test'))).toThrow(ConfigError);
+  });
+});

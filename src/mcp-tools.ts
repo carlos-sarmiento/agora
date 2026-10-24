@@ -79,7 +79,7 @@ function fail(code: ErrorCode, message: string, extras?: Record<string, unknown>
 
 /** metadata plus its `url`, derived from config.base_url + scheme. */
 async function withUrl(meta: ArtifactMeta, baseUrl: string, store: Store, known?: ReadonlySet<string>) {
-  return { ...await store.responseMetadata(meta, known), url: `${baseUrl}/${meta.project}/${meta.name}` };
+  return { ...await store.responseMetadata(meta, known), ...(meta.kind === 'static_site' ? { base_path: `/${meta.project}/${meta.name}/` } : {}), url: `${baseUrl}/${meta.project}/${meta.name}` };
 }
 
 async function withGalleryUrls(gallery: GalleryMeta, baseUrl: string, store: Store, known?: ReadonlySet<string>) {
@@ -148,12 +148,16 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
     {
       title: 'Publish artifact',
       description:
-        "Publish an uploaded artifact to the Agora host and get a shareable URL. First upload raw bytes to {base_url}/upload using your configured authentication. Nebartva agents use nebartva-http --service agora --url {base_url}/upload --body-file /absolute/path; legacy agents use their bearer token. Then provide the returned upload_handle here. File bytes are not accepted directly in MCP calls. kind:'bundle' unpacks an uploaded zip as a static site served at the artifact URL. Bundle HTML uses bounded self-contained views embedding relative local CSS/scripts/static modules/media and JSON/CSV/text fetch GET/HEAD data. Originals and member URLs are preserved; ?raw=1 serves original HTML. Remote/package/dynamic dependencies and browser storage/authenticated library APIs are unsupported; render failures give an actionable 422 viewer, not a publication ban. Standalone HTML and ordinary ZIP downloads remain supported. description is required on first publish. If project/name already exists you get a conflict error carrying the existing artifact's metadata — pass overwrite:true only after confirming you want to replace it. Content is permanent unless the server explicitly enables TTL enforcement.",
+        "Publish an uploaded artifact to the Agora host and get a shareable URL. First upload raw bytes to {base_url}/upload using your configured authentication. Nebartva agents use nebartva-http --service agora --url {base_url}/upload --body-file /absolute/path; legacy agents use their bearer token. Then provide the returned upload_handle here. File bytes are not accepted directly in MCP calls. kind:'static_site' explicitly publishes a website ZIP, with index.html at the ZIP root. REQUIRED base_path is /{normalized-project}/{normalized-name}/: build with that prefix or relative asset URLs; /assets/... points to the content hostname root and will not resolve inside your site. Agora never rewrites paths. Static hosting serves native HTML, CSS, JS/modules/dynamic imports, images, fonts, media, workers, WASM and fetch/XHR. Nested directories serve index.html; missing files return 404, with no SPA fallback. Compile packages before uploading. kind:'bundle' is only a collection of non-website files; HTML/CSS/JS and other website files are rejected with a reusable upload handle. Use kind:'auto' and a .zip name for archive downloads. The embedded viewer is retired. Standalone HTML remains supported. description is required on first publish. Existing names require deliberate overwrite:true. Content is permanent unless TTL enforcement is enabled." +
+        (config.browser_auth && !config.static_base_url
+          ? " Static site publication is currently unavailable: the operator must configure static_base_url."
+          : " Static site publication is enabled."),
       inputSchema: {
         project: z.string(),
         name: z.string(),
         upload_handle: z.string().optional(),
-        kind: z.enum(['auto', 'bundle']).optional(),
+        kind: z.enum(['auto', 'bundle', 'static_site']).optional(),
+        base_path: z.string().optional().describe('Required for static_site: exactly /{normalized-project}/{normalized-name}/. Confirms the build uses this base path or relative URLs; leading / URLs refer to the content host root.'),
         description: z.string().optional(),
         ttl_days: z.number().optional(),
         overwrite: z.boolean().optional(),
@@ -174,7 +178,8 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
     project: string;
     name: string;
     upload_handle?: string;
-    kind?: 'auto' | 'bundle';
+    kind?: 'auto' | 'bundle' | 'static_site';
+    base_path?: string;
     description?: string;
     ttl_days?: number;
     overwrite?: boolean;
@@ -201,6 +206,15 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
     }
 
     const kind = args.kind ?? 'auto';
+    if (kind === 'static_site') {
+      const expected = `/${project}/${name}/`;
+      if (args.base_path !== expected)
+        return fail('bad_request', `static_site requires base_path: "${expected}". Build with this base path or relative asset URLs; leading / URLs refer to the content host root. Agora does not rewrite paths.`);
+      if (config.browser_auth && !config.static_base_url)
+        return fail('bad_request', 'static_site is unavailable until the operator configures an authenticated static_base_url on a dedicated hostname. Your upload_handle is still reusable.');
+    } else if (args.base_path !== undefined) {
+      return fail('bad_request', 'base_path is only valid with kind: static_site');
+    }
 
     const core: PublishCore = {
       project,
@@ -217,7 +231,7 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
     // the whitelist; the CONTENT must be an uploaded zip. The store runs
     // validation FIRST, then extracts — a rejection surfaces the exact
     // ZipError code and leaves the handle claimable.
-    if (kind === 'bundle') {
+    if (kind === 'bundle' || kind === 'static_site') {
       if (args.upload_handle !== undefined) {
         return handlePublishBundleFromHandle(args.upload_handle, core);
       }
@@ -246,8 +260,8 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
     ttlDays: number;
     overwrite?: boolean;
     gitOrigin?: GitOrigin;
-    /** 'auto' | 'bundle' — decides the stored kind. */
-    kind: 'auto' | 'bundle';
+    /** 'auto' | 'bundle' | 'static_site' — decides the stored kind. */
+    kind: 'auto' | 'bundle' | 'static_site';
   }
 
   async function handlePublishFromHandle(handle: string, core: PublishCore): Promise<ToolResult> {
@@ -328,7 +342,7 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
       ttl_days: core.ttlDays,
       overwrite: core.overwrite,
       git_origin: core.gitOrigin,
-      kind: core.kind === 'bundle' ? 'bundle' : undefined,
+      kind: core.kind === 'auto' ? undefined : core.kind,
       ...source,
     };
     try {
@@ -338,6 +352,10 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
         project: meta.project,
         name: meta.name,
         kind: meta.kind,
+        ...(meta.kind === 'static_site' ? {
+          base_path: `/${meta.project}/${meta.name}/`,
+          site_url: `${config.static_base_url ?? config.base_url}/${meta.project}/${meta.name}/`,
+        } : {}),
         size_bytes: meta.size_bytes,
         expires_at: meta.expires_at,
       });

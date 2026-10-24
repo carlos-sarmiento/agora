@@ -365,7 +365,7 @@ export class Knowledge {
               : '',
             status: 'metadata_only',
           };
-        } else if (e.kind === 'bundle') {
+        } else if (e.kind === 'static_site' || e.kind === 'bundle') {
           const bytes = await readFile(
             join(this.store.artifactAbs(p, n), 'index.html'),
           );

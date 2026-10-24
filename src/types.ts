@@ -4,7 +4,7 @@
 export type { Config, Agent } from './config.js';
 
 /** Stored artifact kind (exhaustive, §5.3 / D21). */
-export type ArtifactKind = 'markdown' | 'file' | 'bundle';
+export type ArtifactKind = 'markdown' | 'file' | 'bundle' | 'static_site';
 
 /**
  * Git provenance recorded on publish. `null` when the agent didn't
@@ -46,7 +46,7 @@ export interface ArtifactMeta {
   description: string;
   /** = token identity, server-derived (§3a). */
   agent: string;
-  /** content type; bundles use `text/html; charset=utf-8`. */
+  /** content type; static sites use `text/html; charset=utf-8`. */
   content_type: string;
   /** file: byte size; bundle: sum of extracted files. */
   size_bytes: number;

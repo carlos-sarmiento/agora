@@ -40,6 +40,14 @@ const ConfigSchema = z
       .min(1)
       // strip exactly one trailing slash; keep inner path segments.
       .transform((s) => s.replace(/\/$/, '')),
+    // Separate hostname: browser cookies ignore ports, so a different port
+    // alone is not an isolation boundary for uploaded JavaScript.
+    static_base_url: z.string().url().refine((value) => {
+      const u = new URL(value);
+      return ['http:', 'https:'].includes(u.protocol) && !u.username &&
+        !u.password && u.pathname === '/' && !u.search && !u.hash;
+    }, 'must be an HTTP(S) origin without credentials, path, query or fragment')
+      .transform((value) => new URL(value).origin).optional(),
     port: z.number().int().positive().default(8700),
     data_dir: z.string().min(1).default('/data'),
     // Content retention is permanent unless operators explicitly opt into TTL
@@ -77,6 +85,14 @@ const ConfigSchema = z
   })
   .strict()
   // A default TTL above the max would make every default-TTL publish invalid.
+  .refine((c) => {
+    if (!c.static_base_url) return true;
+    try {
+      const main = new URL(c.base_url), content = new URL(c.static_base_url);
+      return main.hostname !== content.hostname &&
+        (main.protocol !== 'https:' || content.protocol === 'https:');
+    } catch { return false; }
+  }, { path: ['static_base_url'], message: 'must use a different hostname from base_url and HTTPS when base_url uses HTTPS' })
   .refine((c) => c.default_ttl_days <= c.max_ttl_days, {
     path: ['default_ttl_days'],
     message: 'default_ttl_days must be <= max_ttl_days',

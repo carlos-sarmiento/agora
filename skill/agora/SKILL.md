@@ -136,26 +136,34 @@ A handle is single-use and consumed only after successful publication. Files
 are permanent unless the server explicitly enables content expiration. Do not
 set expiry for durable knowledge without a reason from the task.
 
-A single HTML report can be uploaded directly and remains the simplest option.
-For a multi-file static site, zip `index.html` and its assets and publish with
-`kind: "bundle"`; ordinary bundles are supported, not banned. Keep assets and
-module imports relative and inside that bundle. HTML bundle members have a
-bounded self-contained view embedding local CSS, one static module entry,
-classic scripts, images/fonts/media and local JSON/CSV/text fetch GET/HEAD data.
-Original files and URLs remain unchanged; `?raw=1` on an HTML member or the
-trailing-slash root serves original HTML under the same sandbox.
+A single HTML report can be uploaded directly. For a multi-file website, zip
+the contents of the build directory (`index.html` at the ZIP root), upload it,
+and publish with **`kind: "static_site"`** and **`base_path`** exactly equal to
+`/{normalized-project}/{normalized-name}/`, including the trailing slash. Build
+with that prefix or use relative asset URLs. `/assets/...` points to the content
+host's root, not your site. Agora never rewrites paths. Compile dependencies
+before uploading. The result returns `base_path`, `site_url`, and the stable
+viewing `url`; return `url` to the operator verbatim. Production sites are served at
+`https://sites.example.com/{project}/{name}/`.
 
-Remote/service-root dependencies, external packages, dynamic imports,
-`import.meta`, URL-dependent `currentScript`, `base`, embedded documents and
-`srcset` and report-provided CSP meta policies are unsupported in generated
-views. Existing data-URL dependencies are preserved. Renderer failures show an
-actionable 422 viewer and raw link, never a publication ban. Use a standalone
-report or adapt those dependencies; do not relax authentication or the sandbox.
-Limits include 2 MiB per file, 8 MiB input, 256 files and 20 MiB generated HTML;
-the README specifies additional complexity bounds. Browser storage, XHR/worker
-asset loading and authenticated library APIs remain unavailable. The generated
-fetch Response has no populated response URL. ZIP downloads with `kind: "auto"`
-and standalone HTML keep their existing behavior.
+Native HTML, JavaScript modules/dynamic imports, CSS, images, fonts, media,
+workers, WASM and fetch/XHR work as original files. Directories serve
+`index.html`; missing files return 404, with no SPA fallback. Protected servers
+require a dedicated content hostname. Browser storage belongs to that origin,
+shared by sites; library APIs remain isolated. No server-side application code
+runs. External resources require normal browser CORS support.
+
+**Do not publish a website as `bundle`.** That kind is for non-website file
+collections and rejects HTML, CSS, JavaScript and related website files. The
+upload handle remains reusable after rejection: retry with `static_site` and the
+correct `base_path`. For an archive download, use `kind: "auto"` and a `.zip`
+name. Missing `index.html` or an incorrect base path also rejects publication.
+
+The embedded viewer is retired. Existing website bundles return a migration
+message. To migrate, re-upload the ZIP and deliberately overwrite the same
+project/name with `static_site` and its base path, preserving the viewing link.
+If static hosting is unavailable, report the missing content-host configuration;
+do not relax authentication or use `bundle` as a workaround.
 
 Gallery images are owned by their gallery. Use `manage_gallery` for changes to
 them rather than the independent artifact overwrite/delete tools.
