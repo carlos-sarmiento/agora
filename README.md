@@ -29,6 +29,10 @@ and authenticated artifact downloads retain bearer access. Local instances
 without `browser_auth` retain unauthenticated viewing and disable browser
 mutation controls.
 
+Versions use CalVer: `YYYY.M.D` in `package.json`, with `-N` for additional
+same-day releases. Git tags use zero-padded `vYYYY.MM.DD` and a `.N` suffix.
+This policy replaces the earlier `0.x` semantic versions.
+
 ## Requirements
 
 - Node 24 (Active LTS) for a local run, or Docker.
