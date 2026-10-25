@@ -1,8 +1,9 @@
 // Artifacts client script (vanilla, no build). Covers: theme toggle,
 // dashboard filter, copy buttons incl. per-code-block, interactive
-// browser-persisted Markdown task lists, the instant raw⇄rendered toggle, and
-// the mermaid theme re-render hook. The theme has already been applied by
-// the inline <head> script before paint; this only wires the controls.
+// browser-persisted Markdown task lists, the instant raw⇄rendered toggle, the
+// mermaid theme re-render hook, and the fullscreen mermaid zoom/pan viewer.
+// The theme has already been applied by the inline <head> script before paint;
+// this only wires the controls.
 
 (function () {
   'use strict';
@@ -94,6 +95,216 @@
     btn.style.top = '0.4rem';
     btn.style.right = '0.4rem';
     pre.appendChild(btn);
+  });
+
+  // ---- Mermaid diagram viewer --------------------------------------------
+  // Inline diagrams are often too small to read. Clicking one (or its Expand
+  // button) opens a fullscreen dialog holding a copy of the SVG that can be
+  // zoomed (buttons, wheel, pinch, double-click, keys) and panned (drag,
+  // arrows). The copy is resized rather than CSS-scaled so text stays crisp at
+  // every zoom level. Mermaid renders asynchronously from the module script in
+  // markdown.ts, which calls __agoraMermaidEnhance after every (re-)render.
+  // Mermaid draws into the block before the SVG is finished (no viewBox yet),
+  // so blocks are only enhanced or opened while __agoraMermaidReady is set.
+  var diagramViewer = null;
+
+  function buildDiagramViewer() {
+    var dialog = document.createElement('dialog');
+    dialog.className = 'diagram-viewer';
+    dialog.setAttribute('aria-label', 'Diagram viewer');
+    dialog.innerHTML =
+      '<div class="diagram-viewer-bar">' +
+      '<span class="diagram-viewer-hint">Drag to pan · scroll or pinch to zoom</span>' +
+      '<div class="diagram-viewer-actions">' +
+      '<button type="button" data-diagram-zoom-out aria-label="Zoom out">−</button>' +
+      '<button type="button" data-diagram-actual title="Actual size" aria-label="Actual size">100%</button>' +
+      '<button type="button" data-diagram-zoom-in aria-label="Zoom in">+</button>' +
+      '<button type="button" data-diagram-fit>Fit</button>' +
+      '<button type="button" data-diagram-close>Close</button>' +
+      '</div></div>' +
+      '<div class="diagram-viewer-stage" data-diagram-stage></div>';
+    document.body.appendChild(dialog);
+
+    var stage = dialog.querySelector('[data-diagram-stage]');
+    var actualBtn = dialog.querySelector('[data-diagram-actual]');
+    var svg = null;
+    var naturalW = 1;
+    var naturalH = 1;
+    var scale = 1;
+    var translateX = 0;
+    var translateY = 0;
+    var fitted = true;
+    var pointers = new Map();
+
+    var fitScale = function () {
+      var pad = 24;
+      var w = Math.max(stage.clientWidth - pad * 2, 1);
+      var h = Math.max(stage.clientHeight - pad * 2, 1);
+      return Math.min(w / naturalW, h / naturalH);
+    };
+    var clampScale = function (s) {
+      var fit = fitScale();
+      return Math.min(Math.max(s, Math.min(0.1, fit / 2)), Math.max(8, fit * 8));
+    };
+    var render = function () {
+      if (!svg) return;
+      svg.setAttribute('width', String(naturalW * scale));
+      svg.setAttribute('height', String(naturalH * scale));
+      svg.style.transform = 'translate(' + translateX + 'px, ' + translateY + 'px)';
+      actualBtn.textContent = Math.round(scale * 100) + '%';
+    };
+    // Zoom around a point given in stage coordinates, keeping it fixed.
+    var zoomAt = function (next, x, y) {
+      next = clampScale(next);
+      translateX = x - ((x - translateX) / scale) * next;
+      translateY = y - ((y - translateY) / scale) * next;
+      scale = next;
+      fitted = false;
+      render();
+    };
+    var zoomCenter = function (factor) {
+      zoomAt(scale * factor, stage.clientWidth / 2, stage.clientHeight / 2);
+    };
+    var fit = function () {
+      scale = fitScale();
+      translateX = (stage.clientWidth - naturalW * scale) / 2;
+      translateY = (stage.clientHeight - naturalH * scale) / 2;
+      fitted = true;
+      render();
+    };
+    var pan = function (dx, dy) {
+      translateX += dx;
+      translateY += dy;
+      fitted = false;
+      render();
+    };
+    var stagePoint = function (clientX, clientY) {
+      var rect = stage.getBoundingClientRect();
+      return { x: clientX - rect.left, y: clientY - rect.top };
+    };
+
+    dialog.querySelector('[data-diagram-zoom-in]').addEventListener('click', function () {
+      zoomCenter(1.25);
+    });
+    dialog.querySelector('[data-diagram-zoom-out]').addEventListener('click', function () {
+      zoomCenter(0.8);
+    });
+    actualBtn.addEventListener('click', function () {
+      zoomAt(1, stage.clientWidth / 2, stage.clientHeight / 2);
+    });
+    dialog.querySelector('[data-diagram-fit]').addEventListener('click', fit);
+    dialog.querySelector('[data-diagram-close]').addEventListener('click', function () {
+      dialog.close();
+    });
+    dialog.addEventListener('close', function () {
+      if (svg) svg.remove();
+      svg = null;
+      pointers.clear();
+      document.body.classList.remove('lightbox-open');
+    });
+    dialog.addEventListener('keydown', function (event) {
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      var step = 60;
+      var handled = true;
+      if (event.key === '+' || event.key === '=') zoomCenter(1.25);
+      else if (event.key === '-' || event.key === '_') zoomCenter(0.8);
+      else if (event.key === '0') fit();
+      else if (event.key === '1') zoomAt(1, stage.clientWidth / 2, stage.clientHeight / 2);
+      else if (event.key === 'ArrowLeft') pan(step, 0);
+      else if (event.key === 'ArrowRight') pan(-step, 0);
+      else if (event.key === 'ArrowUp') pan(0, step);
+      else if (event.key === 'ArrowDown') pan(0, -step);
+      else handled = false;
+      if (handled) event.preventDefault();
+    });
+    stage.addEventListener('wheel', function (event) {
+      event.preventDefault();
+      var delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 400 : 1);
+      // ctrlKey marks a trackpad pinch, whose deltas are much smaller.
+      var factor = Math.exp(-delta * (event.ctrlKey ? 0.01 : 0.0015));
+      var p = stagePoint(event.clientX, event.clientY);
+      zoomAt(scale * factor, p.x, p.y);
+    }, { passive: false });
+    stage.addEventListener('dblclick', function (event) {
+      var p = stagePoint(event.clientX, event.clientY);
+      zoomAt(scale * 2, p.x, p.y);
+    });
+    // One pointer pans; two pointers pinch-zoom around their midpoint.
+    stage.addEventListener('pointerdown', function (event) {
+      if (event.pointerType === 'mouse' && event.button !== 0) return;
+      stage.setPointerCapture(event.pointerId);
+      pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    });
+    stage.addEventListener('pointermove', function (event) {
+      var prev = pointers.get(event.pointerId);
+      if (!prev) return;
+      var cur = { x: event.clientX, y: event.clientY };
+      if (pointers.size === 1) {
+        pan(cur.x - prev.x, cur.y - prev.y);
+      } else if (pointers.size === 2) {
+        var other = null;
+        pointers.forEach(function (value, id) {
+          if (id !== event.pointerId) other = value;
+        });
+        var before = Math.hypot(prev.x - other.x, prev.y - other.y);
+        var after = Math.hypot(cur.x - other.x, cur.y - other.y);
+        var mid = stagePoint((cur.x + other.x) / 2, (cur.y + other.y) / 2);
+        pan((cur.x - prev.x) / 2, (cur.y - prev.y) / 2);
+        if (before > 0) zoomAt(scale * (after / before), mid.x, mid.y);
+      }
+      pointers.set(event.pointerId, cur);
+    });
+    var endPointer = function (event) {
+      pointers.delete(event.pointerId);
+    };
+    stage.addEventListener('pointerup', endPointer);
+    stage.addEventListener('pointercancel', endPointer);
+    window.addEventListener('resize', function () {
+      if (svg && fitted) fit();
+    });
+
+    return {
+      open: function (source) {
+        var box = source.viewBox && source.viewBox.baseVal;
+        var rect = source.getBoundingClientRect();
+        naturalW = box && box.width > 0 ? box.width : Math.max(rect.width, 1);
+        naturalH = box && box.height > 0 ? box.height : Math.max(rect.height, 1);
+        svg = source.cloneNode(true);
+        svg.removeAttribute('width');
+        svg.removeAttribute('height');
+        svg.style.maxWidth = 'none';
+        stage.replaceChildren(svg);
+        dialog.showModal();
+        document.body.classList.add('lightbox-open');
+        fit();
+      }
+    };
+  }
+
+  function enhanceMermaidBlocks() {
+    document.querySelectorAll('[data-rendered-body] pre.mermaid').forEach(function (pre) {
+      if (!pre.querySelector('svg') || pre.querySelector('.diagram-expand')) return;
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'diagram-expand';
+      btn.textContent = 'Expand';
+      btn.setAttribute('aria-label', 'Open diagram fullscreen');
+      pre.classList.add('is-zoomable');
+      pre.appendChild(btn);
+    });
+  }
+  window.__agoraMermaidEnhance = enhanceMermaidBlocks;
+  if (window.__agoraMermaidReady) enhanceMermaidBlocks();
+
+  document.addEventListener('click', function (event) {
+    var target = event.target;
+    if (!window.__agoraMermaidReady) return;
+    if (!(target instanceof Element) || target.closest('a')) return;
+    var pre = target.closest('[data-rendered-body] pre.mermaid.is-zoomable');
+    var source = pre && pre.querySelector('svg');
+    if (!source) return;
+    if (!diagramViewer) diagramViewer = buildDiagramViewer();
+    diagramViewer.open(source);
   });
 
   // ---- Markdown task list state ------------------------------------------

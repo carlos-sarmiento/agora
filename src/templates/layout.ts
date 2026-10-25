@@ -73,7 +73,7 @@ export function expirationBadge(
 const THEME_INIT_SCRIPT = `(function(){try{var t=localStorage.getItem('theme');if(t==='dark'||(t===null&&matchMedia('(prefers-color-scheme: dark)').matches)){document.documentElement.classList.add('dark');}}catch(e){}})();`;
 
 /** Cache-bust static assets when their browser-facing behavior changes. */
-const ASSET_VERSION = '2026-10-20-1';
+const ASSET_VERSION = '2026-10-25-1';
 
 export interface LayoutOptions {
   title: string;

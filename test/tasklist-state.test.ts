@@ -53,6 +53,7 @@ async function runTaskListClient(
     querySelectorAll() {
       return [];
     },
+    addEventListener() {},
   };
 
   runInNewContext(script, {

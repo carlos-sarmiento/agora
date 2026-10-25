@@ -12,15 +12,21 @@ import { esc, layout, metaBadges } from './layout.js';
 // contain a mermaid block (gate (b) asserts the CDN URL is present here and
 // ABSENT on plain docs). The module imports mermaid, renders every `.mermaid`
 // block from its `data-src`, and exposes a re-render hook on `window` so the
-// theme toggle in site.js can switch mermaid's own theme.
+// theme toggle in site.js can switch mermaid's own theme. After every render it
+// sets `__agoraMermaidReady` and calls site.js's `__agoraMermaidEnhance` hook,
+// which makes each diagram open in the fullscreen zoom/pan viewer. Mermaid
+// draws into the block before its SVG is complete, so site.js enhances or opens
+// diagrams only while the ready flag is set.
 const MERMAID_HEAD = `<script type="module">
 import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';
 function themeName(){return document.documentElement.classList.contains('dark')?'dark':'default';}
 async function renderAll(){
+  window.__agoraMermaidReady=false;
   mermaid.initialize({startOnLoad:false, theme: themeName()});
   const blocks=[...document.querySelectorAll('pre.mermaid')];
   for(const el of blocks){el.removeAttribute('data-processed'); el.textContent=el.getAttribute('data-src')||el.textContent;}
-  await mermaid.run({nodes: blocks});
+  try{await mermaid.run({nodes: blocks});}
+  finally{window.__agoraMermaidReady=true; if(typeof window.__agoraMermaidEnhance==='function')window.__agoraMermaidEnhance();}
 }
 window.__artifactsMermaidRerender = renderAll;
 renderAll();

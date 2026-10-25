@@ -24,6 +24,10 @@ Markdown task-list checkboxes are interactive and saved in each visitor's
 browser by checkbox position. Replacing the Markdown with different source
 bytes clears that browser-local task state.
 
+Clicking a rendered mermaid diagram (or its Expand button) opens it fullscreen
+with zoom (buttons, scroll wheel, pinch, double-click, `+`/`-`) and pan (drag,
+arrow keys); `0` fits it to the screen and `1` shows it at actual size.
+
 Production human access uses an OIDC provider through the reverse proxy. Agent MCP, uploads,
 and authenticated artifact downloads retain bearer access. Local instances
 without `browser_auth` retain unauthenticated viewing and disable browser

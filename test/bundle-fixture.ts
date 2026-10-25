@@ -14,6 +14,7 @@ import { Store } from "../src/store.js";
 import { Staging } from "../src/staging.js";
 import { buildApp } from "../src/server.js";
 import { DEFAULT_ALLOWED_EXTENSIONS } from "../src/names.js";
+import { createRenderer } from "../src/render.js";
 import type { Config } from "../src/config.js";
 
 export async function startBundleFixture(
@@ -23,6 +24,7 @@ export async function startBundleFixture(
     publicUrl?: string;
     faviconAuthTrap?: boolean;
     staticServing?: boolean;
+    markdown?: boolean;
   } = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), "agora-bundle-browser-")),
@@ -51,6 +53,7 @@ export async function startBundleFixture(
     repoDir,
     cacheDir: join(root, "cache"),
     config,
+    renderer: opts.markdown ? await createRenderer() : undefined,
     now,
   });
   await store.rebuildIndex();
@@ -135,6 +138,18 @@ document.fonts.load('16px Fixture').then(f=>{document.getElementById('font').tex
     );
     await rm(claimed, { force: true });
     return result;
+  }
+  async function publishFile(name: string, content: string | Buffer) {
+    return store.publish(
+      {
+        project: "fixture",
+        name,
+        description: "Synthetic browser verification only",
+        ttl_days: 7,
+        content: Buffer.isBuffer(content) ? content : Buffer.from(content),
+      },
+      "synthetic-fixture",
+    );
   }
   await publish();
   await publish(
@@ -285,6 +300,7 @@ document.fonts.load('16px Fixture').then(f=>{document.getElementById('font').tex
     inner,
     files,
     publish,
+    publishFile,
     snapshot,
     repoDir,
     async close() {

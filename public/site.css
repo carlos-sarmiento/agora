@@ -1006,6 +1006,120 @@ body.lightbox-open {
   color: #d4cfc7;
 }
 
+/* Mermaid diagrams: click (or Expand) opens the fullscreen zoom/pan viewer.
+   The viewer keeps the page theme because the SVG was rendered for it. */
+.markdown pre.mermaid.is-zoomable {
+  position: relative;
+  cursor: zoom-in;
+}
+
+.diagram-expand {
+  position: absolute;
+  top: 0.4rem;
+  right: 0.4rem;
+  padding: 0.2rem 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 0.75rem;
+  cursor: pointer;
+  opacity: 0.75;
+}
+
+.diagram-expand:hover,
+.diagram-expand:focus-visible {
+  opacity: 1;
+}
+
+.diagram-viewer {
+  width: 100vw;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.diagram-viewer::backdrop {
+  background: rgba(0, 0, 0, 0.6);
+}
+
+.diagram-viewer[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.diagram-viewer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.6rem 1rem;
+  border-bottom: 1px solid var(--border);
+  font-family: var(--font-ui);
+  font-size: 0.8rem;
+}
+
+.diagram-viewer-hint {
+  color: var(--muted);
+}
+
+.diagram-viewer-actions {
+  display: flex;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  margin-left: auto;
+}
+
+.diagram-viewer-actions button {
+  min-width: 2.2rem;
+  padding: 0.35rem 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+
+.diagram-viewer-actions button:hover {
+  background: var(--pill-bg);
+}
+
+.diagram-viewer-stage {
+  position: relative;
+  min-height: 0;
+  overflow: hidden;
+  touch-action: none;
+  cursor: grab;
+  user-select: none;
+}
+
+.diagram-viewer-stage:active {
+  cursor: grabbing;
+}
+
+.diagram-viewer-stage > svg {
+  position: absolute;
+  top: 0;
+  left: 0;
+  max-width: none;
+}
+
+@media (max-width: 720px) {
+  .diagram-viewer-hint {
+    display: none;
+  }
+}
+
 @media (max-width: 720px) {
   main {
     padding: 1.25rem 0.9rem;
