@@ -19,7 +19,8 @@ const compact = (value: object) => 'header.' + Buffer.from(JSON.stringify(value)
 const attestation = (body: string, agent = 'writer') => compact({ version: 'nebartva.request-attestation.v1', aud: 'agora',
   assertion: compact({ version: 'nebartva.local-session.v1', aud: 'nebartva-local-signer', agent_id: agent }),
   request: { body_sha256: createHash('sha256').update(body).digest('base64url') } });
-const allow = { version: 'nebartva.request-authorization.v1', allowed: true, grant_id: 'grant', scope: 'agent', expires_at: null, retry: false };
+const principal = (agent = 'writer', change: object = {}) => ({ agent_id: agent, runtime_id: 'runtime-1', session_fingerprint: 'keyed-session', ...change });
+const allow = { version: 'nebartva.request-authorization.v1', allowed: true, grant_id: 'grant', scope: 'agent', expires_at: null, retry: false, principal: principal() };
 afterEach(() => vi.unstubAllGlobals());
 
 it('rejects removed bearer credentials while retaining configured credentials', async () => {
@@ -87,6 +88,7 @@ it('accepts an authority-approved agent absent from local credentials', async ()
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(allow))));
   const app = new Hono<AppEnv>();
   app.post('/mcp', makeBearerAuth(config), (c) => c.json({ actor: c.get('identity') }));
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ...allow, principal: principal('new-agent') }))));
   const response = await app.request('/mcp', { method: 'POST', headers: { 'nebartva-request': attestation('{}', 'new-agent') }, body: '{}' });
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual({ actor: 'new-agent' });
@@ -100,7 +102,7 @@ it('still denies an unapproved agent absent from local credentials', async () =>
   expect((await app.request('/mcp', {method:'POST',headers:{'nebartva-request':attestation('{}','new-agent')},body:'{}'})).status).toBe(403);
 });
 
-const authenticated = {version:'nebartva.request-authentication.v1',authenticated:true,agent_id:'helper',expires_at:Math.floor(Date.now()/1000)+300,retry:false};
+const authenticated = {version:'nebartva.request-authentication.v1',authenticated:true,agent_id:'helper',expires_at:Math.floor(Date.now()/1000)+300,retry:false,principal:principal('helper')};
 it.each(['initialize','server/discover','tools/list','ping','notifications/initialized'])('authenticates %s without granting execution', async method => {
   const authority=vi.fn(async()=>new Response(JSON.stringify(authenticated)));
   vi.stubGlobal('fetch',authority);
@@ -112,7 +114,7 @@ it.each(['initialize','server/discover','tools/list','ping','notifications/initi
   expect(authority).toHaveBeenCalledWith('https://authority.example/v1/request-authenticate',expect.anything());
   expect(JSON.parse((authority.mock.calls[0] as unknown as [string,RequestInit])[1].body as string)).not.toHaveProperty('capability');
   expect(executed).toHaveBeenCalledTimes(1);
-  authority.mockImplementation(async()=>new Response(JSON.stringify({...allow,allowed:false,grant_id:undefined,reason:'no_matching_grant'})));
+  authority.mockImplementation(async()=>new Response(JSON.stringify({...allow,allowed:false,grant_id:undefined,reason:'no_matching_grant',principal:undefined})));
   const call=JSON.stringify({jsonrpc:'2.0',id:2,method:'tools/call',params:{name:'search',arguments:{}}});
   expect((await app.request('/mcp',{method:'POST',headers:{'nebartva-request':attestation(call)},body:call})).status).toBe(403);
   expect(executed).toHaveBeenCalledTimes(1);
@@ -126,76 +128,69 @@ it.each([{authenticated:false},{authenticated:1},{expires_at:1},{retry:true},{ag
   expect(executed).not.toHaveBeenCalled();
 });
 
-// Relayed attestations: a relay such as Ilekun forwards a rewritten request
-// addressed to Agora that nests the agent's inbound attestation.
-const relayed = (body: string, inbound = attestation('{}', 'helper'), change: object = {}) => compact({
-  version: 'nebartva.relayed-attestation.v1', relay_id: 'ilekun', aud: 'agora',
-  inbound: inbound.replace(/^header\.[^.]+/, (part) => 'header.' + Buffer.from(JSON.stringify({
-    ...JSON.parse(Buffer.from(part.slice(7), 'base64url').toString()), aud: 'ilekun' })).toString('base64url')),
-  request: { body_sha256: createHash('sha256').update(body).digest('base64url') }, ...change });
+// Identity comes only from the verified principal Nebartva returns when asked
+// with include_principal; the attestation itself is never decoded for it.
 const actorApp = () => {
   const app = new Hono<AppEnv>();
   app.post('/mcp', makeBearerAuth(config), (c) => c.json({ actor: c.get('identity') }));
   return app;
 };
+const post = (token: string, body = '{}') => actorApp().request('/mcp', { method: 'POST', headers: { 'nebartva-request': token }, body });
 
-it('takes the actor from the inbound attestation of a relayed request', async () => {
-  const authority = vi.fn(async () => new Response(JSON.stringify(allow)));
+it('asks for and uses the verified principal, passing the token through unread', async () => {
+  const authority = vi.fn(async () => new Response(JSON.stringify({ ...allow, principal: principal('helper', { relay_id: 'ilekun' }) })));
   vi.stubGlobal('fetch', authority);
-  const token = relayed('{}');
-  const response = await actorApp().request('/mcp', { method: 'POST', headers: { 'nebartva-request': token }, body: '{}' });
+  const response = await post('opaque-relayed-token');
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual({ actor: 'helper' });
-  expect(JSON.parse((authority.mock.calls[0] as unknown as [string, RequestInit])[1].body as string).request_attestation).toBe(token);
+  const request = JSON.parse((authority.mock.calls[0] as unknown as [string, RequestInit])[1].body as string);
+  expect(request.include_principal).toBe(true);
+  expect(request.request_attestation).toBe('opaque-relayed-token');
+});
+
+it('fails closed on an allow without a principal from an older authority', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ...allow, principal: undefined }))));
+  expect((await post(attestation('{}'))).status).toBe(503);
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ...authenticated, principal: undefined }))));
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+  expect((await post(attestation(body), body)).status).toBe(503);
 });
 
 it.each([
-  { name: 'another audience', token: () => relayed('{}', undefined, { aud: 'other-service' }) },
-  { name: 'a nested relay', token: () => relayed('{}', relayed('{}')) },
-  { name: 'no inbound attestation', token: () => compact({ version: 'nebartva.relayed-attestation.v1', aud: 'agora' }) },
-])('rejects a relayed request with $name', async ({ token }) => {
-  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(allow))));
-  expect((await actorApp().request('/mcp', { method: 'POST', headers: { 'nebartva-request': token() }, body: '{}' })).status).toBe(401);
+  principal('Writer'), principal('ilekun.a.b'), principal('ilekun.'), principal('ilekun.laptop_1'),
+  principal('writer', { runtime_id: '' }), principal('writer', { session_fingerprint: '' }),
+  principal('writer', { extra: true }), principal('writer', { relay_id: 7 }),
+])('rejects the malformed principal %j', async (bad) => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ...allow, principal: bad }))));
+  expect((await post(attestation('{}'))).status).toBe(503);
 });
 
-it('authenticates relayed discovery and issuer principals', async () => {
-  for (const agent of ['helper', 'ilekun.laptop-1']) {
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ...authenticated, agent_id: agent }))));
-    const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
-    const response = await actorApp().request('/mcp', { method: 'POST', headers: { 'nebartva-request': relayed(body, attestation('{}', agent)) }, body });
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ actor: agent });
-  }
-});
-
-it.each(['ilekun.a.b', 'Ilekun.laptop', 'ilekun.laptop_1', 'ilekun.'])('rejects the malformed discovery identity %s', async (agent) => {
-  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ...authenticated, agent_id: agent }))));
+it('requires the discovery principal to match the authenticated agent', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ...authenticated, principal: principal('scout') }))));
   const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
-  expect((await actorApp().request('/mcp', { method: 'POST', headers: { 'nebartva-request': attestation(body) }, body })).status).toBe(503);
+  expect((await post(attestation(body), body)).status).toBe(503);
 });
 
-it('accepts an issuer principal from an Ilekun-signed attestation', async () => {
-  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(allow))));
-  const response = await actorApp().request('/mcp', { method: 'POST', headers: { 'nebartva-request': attestation('{}', 'ilekun.laptop-1') }, body: '{}' });
-  expect(await response.json()).toEqual({ actor: 'ilekun.laptop-1' });
+it('accepts issuer principals on both paths', async () => {
+  const issued = principal('ilekun.laptop-1', { runtime_id: 'ilekun' });
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ...allow, principal: issued }))));
+  expect(await (await post(attestation('{}'))).json()).toEqual({ actor: 'ilekun.laptop-1' });
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ...authenticated, agent_id: 'ilekun.laptop-1', principal: issued }))));
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+  expect(await (await post(attestation(body), body)).json()).toEqual({ actor: 'ilekun.laptop-1' });
 });
 
-it('reads the upload digest from a relayed attestation and bounds the token at 32 KiB', () => {
-  const body = 'original';
-  expect(signedDigest(relayed(body))).toBe(createHash('sha256').update(body).digest('base64url'));
-  const large = relayed(body, undefined, { padding: 'p'.repeat(20 * 1024) });
-  expect(large.length).toBeGreaterThan(16 * 1024);
-  expect(signedDigest(large)).toBe(createHash('sha256').update(body).digest('base64url'));
-  expect(() => signedDigest(relayed(body, undefined, { padding: 'p'.repeat(MAX_ATTESTATION_BYTES) }))).toThrow();
-});
-
-it('parses the exact wire format of a Nebartva relayed attestation', async () => {
+it('reads the upload digest of a relayed attestation and bounds the token at 32 KiB', () => {
   // relayed-attestation from Nebartva's pkg/nebartvamint/testdata/vectors.json
-  // (synthetic keys). It is addressed to another service, not Agora.
+  // (synthetic keys): the outer request binding carries the rewritten digest.
   const vector = "REDACTED-FIXTURE-JWS";
   expect(signedDigest(vector)).toBe('P_Vss6sgQPqi4dbDCcPyoRJi5V69ZsY4y9Kh6wVbdPU');
-  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(allow))));
-  expect((await actorApp().request('/mcp', { method: 'POST', headers: { 'nebartva-request': vector }, body: '{}' })).status).toBe(401);
+  const body = 'original';
+  const relayed = (padding: number) => compact({ version: 'nebartva.relayed-attestation.v1', aud: 'agora', inbound: 'a.b.c',
+    padding: 'p'.repeat(padding), request: { body_sha256: createHash('sha256').update(body).digest('base64url') } });
+  expect(relayed(20 * 1024).length).toBeGreaterThan(16 * 1024);
+  expect(signedDigest(relayed(20 * 1024))).toBe(createHash('sha256').update(body).digest('base64url'));
+  expect(() => signedDigest(relayed(MAX_ATTESTATION_BYTES))).toThrow();
 });
 
 it('accepts 32 KiB request headers on the Node listener', async () => {

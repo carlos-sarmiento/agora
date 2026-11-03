@@ -29,9 +29,13 @@ and schema discovery on `/mcp`: `initialize`, the 2026-07-28 protocol's
 `notifications/initialized`, and `resources/read` of `skill://` URIs. Tool
 calls, uploads, and every other request require an applicable grant.
 
-`Nebartva-Request` may also carry a relayed attestation, up to 32 KiB. A
-Nebartva relay such as Ilekun sends one after rewriting an agent's request.
-After Nebartva allows it, Agora takes the agent from the inbound attestation it
-nests, so the artifacts belong to the original agent. The listener accepts
-request headers up to 64 KiB for this reason. Agent IDs may be Nebartva
-principal-issuer IDs such as `ilekun.laptop-1`.
+Every check sets `include_principal`, and Agora takes the acting agent only
+from the verified `principal` in Nebartva's answer, never by decoding the
+attestation. An answer without a principal fails closed, so this release needs
+a Nebartva authority that supports `include_principal`. `Nebartva-Request` may
+therefore also carry a relayed attestation, up to 32 KiB, which a Nebartva
+relay such as Ilekun sends after rewriting an agent's request; the artifacts
+belong to the original agent. Uploads still read the signed body digest from
+the token's outer `request` binding before streaming, which Nebartva then
+verifies. The listener accepts request headers up to 64 KiB. Agent IDs may be
+Nebartva principal-issuer IDs such as `ilekun.laptop-1`.
