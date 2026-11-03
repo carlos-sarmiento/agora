@@ -9,7 +9,7 @@ import { GitOps } from './gitops.js';
 import { Store } from './store.js';
 import { Staging } from './staging.js';
 import { createRenderer } from './render.js';
-import { buildApp } from './server.js';
+import { buildApp, NODE_SERVER_OPTIONS } from './server.js';
 
 function readVersion(): string {
   try {
@@ -77,7 +77,7 @@ async function main(): Promise<void> {
   await store.rebuildIndex(); // (3)
   await sweeper.runSweep(); // (4) one sweep at boot (expire batch + staging purge, D30)
 
-  serve({ fetch: app.fetch, port: config.port }, (info) => {
+  serve({ fetch: app.fetch, port: config.port, serverOptions: NODE_SERVER_OPTIONS }, (info) => {
     // Install the recurring sweep timer once the server is up.
     sweeper.start();
     void knowledge.refresh().catch(() => process.stderr.write('Search indexing failed; will retry\n'));

@@ -42,6 +42,12 @@ export interface BuiltApp {
 }
 
 /**
+ * Node HTTP options for the listener. Node's default 16 KiB header limit is
+ * too small for a relayed Nebartva-Request attestation, which may reach 32 KiB.
+ */
+export const NODE_SERVER_OPTIONS = { maxHeaderSize: 64 * 1024 } as const;
+
+/**
  * Bearer auth: parse `Authorization: Bearer {token}`, compare against
  * each agent token via timingSafeEqual on EQUAL-length buffers (length mismatch
  * ⇒ reject). Miss ⇒ 401 {"error":"unauthorized"}; hit ⇒ c.set('identity',

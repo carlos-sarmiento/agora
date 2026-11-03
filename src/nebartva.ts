@@ -19,8 +19,16 @@ export class AuthorizationError extends Error {
   constructor(readonly status: 401 | 403 | 503, message: string) { super(message); }
 }
 
+// A relayed attestation nests a complete request attestation, so the header
+// may reach 32 KiB. Nebartva enforces the exact per-type bounds.
+export const MAX_ATTESTATION_BYTES = 32 * 1024;
+// Registered agents, or a Nebartva principal issuer's prefix, a dot, and a
+// suffix (for example `ilekun.laptop-1`).
+const AGENT_ID = /^(?:[a-z0-9][a-z0-9_-]{0,63}|[a-z0-9][a-z0-9_-]{0,62}\.[a-z0-9-]{1,64})$/;
+const RELAYED_VERSION = 'nebartva.relayed-attestation.v1';
+
 function claims(token: unknown): Record<string, unknown> {
-  if (typeof token !== 'string' || token.length > 16384 || token.split('.').length !== 3) {
+  if (typeof token !== 'string' || token.length > MAX_ATTESTATION_BYTES || token.split('.').length !== 3) {
     throw new Error('invalid assertion');
   }
   const value: unknown = JSON.parse(Buffer.from(token.split('.')[1]!, 'base64url').toString());
@@ -109,7 +117,7 @@ export async function authorize(config: NebartvaConfig, c: Context<AppEnv>, dige
     if (discovery) {
       if (decision.version !== 'nebartva.request-authentication.v1' || typeof decision.authenticated !== 'boolean' || typeof decision.retry !== 'boolean') throw new Error('invalid authentication');
       if (!decision.authenticated) throw new AuthorizationError(401, 'Invalid Nebartva request identity');
-      if (typeof decision.agent_id !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(decision.agent_id)
+      if (typeof decision.agent_id !== 'string' || !AGENT_ID.test(decision.agent_id)
           || !Number.isInteger(decision.expires_at) || Number(decision.expires_at) <= Date.now()/1000 || decision.retry || decision.reason) throw new Error('invalid identity');
       return decision.agent_id;
     }
@@ -126,9 +134,14 @@ export async function authorize(config: NebartvaConfig, c: Context<AppEnv>, dige
   } catch (error) { if (error instanceof AuthorizationError) throw error; throw new AuthorizationError(503, 'Nebartva authority unavailable or invalid response'); }
   if (!decision.allowed) throw new AuthorizationError(403, 'Standing Nebartva grant required');
   try {
-    const outer = claims(attestation);
+    let outer = claims(attestation);
+    if (outer.aud !== 'agora') throw new Error('invalid audience');
+    // A relay such as Ilekun sends a relayed attestation addressed to Agora;
+    // the principal is in the inbound attestation it nests, which Nebartva has
+    // verified for the relay's own service.
+    if (outer.version === RELAYED_VERSION) outer = claims(outer.inbound);
     const inner = claims(outer.assertion);
-    if (outer.version !== 'nebartva.request-attestation.v1' || outer.aud !== 'agora' ||
+    if (outer.version !== 'nebartva.request-attestation.v1' ||
         inner.version !== 'nebartva.local-session.v1' || inner.aud !== 'nebartva-local-signer' ||
         typeof inner.agent_id !== 'string' || !inner.agent_id) throw new Error('invalid actor');
     return inner.agent_id;

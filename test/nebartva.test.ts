@@ -5,8 +5,9 @@ import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Config } from '../src/config.js';
-import { makeBearerAuth, type AppEnv } from '../src/server.js';
-import { NebartvaSchema, validateGrant } from '../src/nebartva.js';
+import { serve } from '@hono/node-server';
+import { makeBearerAuth, NODE_SERVER_OPTIONS, type AppEnv } from '../src/server.js';
+import { MAX_ATTESTATION_BYTES, NebartvaSchema, signedDigest, validateGrant } from '../src/nebartva.js';
 import { registerUploadRoute } from '../src/routes/upload.js';
 import { Staging } from '../src/staging.js';
 
@@ -123,4 +124,94 @@ it.each([{authenticated:false},{authenticated:1},{expires_at:1},{retry:true},{ag
   const body=JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'});
   expect((await app.request('/mcp',{method:'POST',headers:{'nebartva-request':attestation(body)},body})).status).toBeGreaterThanOrEqual(400);
   expect(executed).not.toHaveBeenCalled();
+});
+
+// Relayed attestations: a relay such as Ilekun forwards a rewritten request
+// addressed to Agora that nests the agent's inbound attestation.
+const relayed = (body: string, inbound = attestation('{}', 'helper'), change: object = {}) => compact({
+  version: 'nebartva.relayed-attestation.v1', relay_id: 'ilekun', aud: 'agora',
+  inbound: inbound.replace(/^header\.[^.]+/, (part) => 'header.' + Buffer.from(JSON.stringify({
+    ...JSON.parse(Buffer.from(part.slice(7), 'base64url').toString()), aud: 'ilekun' })).toString('base64url')),
+  request: { body_sha256: createHash('sha256').update(body).digest('base64url') }, ...change });
+const actorApp = () => {
+  const app = new Hono<AppEnv>();
+  app.post('/mcp', makeBearerAuth(config), (c) => c.json({ actor: c.get('identity') }));
+  return app;
+};
+
+it('takes the actor from the inbound attestation of a relayed request', async () => {
+  const authority = vi.fn(async () => new Response(JSON.stringify(allow)));
+  vi.stubGlobal('fetch', authority);
+  const token = relayed('{}');
+  const response = await actorApp().request('/mcp', { method: 'POST', headers: { 'nebartva-request': token }, body: '{}' });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ actor: 'helper' });
+  expect(JSON.parse((authority.mock.calls[0] as unknown as [string, RequestInit])[1].body as string).request_attestation).toBe(token);
+});
+
+it.each([
+  { name: 'another audience', token: () => relayed('{}', undefined, { aud: 'other-service' }) },
+  { name: 'a nested relay', token: () => relayed('{}', relayed('{}')) },
+  { name: 'no inbound attestation', token: () => compact({ version: 'nebartva.relayed-attestation.v1', aud: 'agora' }) },
+])('rejects a relayed request with $name', async ({ token }) => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(allow))));
+  expect((await actorApp().request('/mcp', { method: 'POST', headers: { 'nebartva-request': token() }, body: '{}' })).status).toBe(401);
+});
+
+it('authenticates relayed discovery and issuer principals', async () => {
+  for (const agent of ['helper', 'ilekun.laptop-1']) {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ...authenticated, agent_id: agent }))));
+    const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    const response = await actorApp().request('/mcp', { method: 'POST', headers: { 'nebartva-request': relayed(body, attestation('{}', agent)) }, body });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ actor: agent });
+  }
+});
+
+it.each(['ilekun.a.b', 'Ilekun.laptop', 'ilekun.laptop_1', 'ilekun.'])('rejects the malformed discovery identity %s', async (agent) => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ...authenticated, agent_id: agent }))));
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+  expect((await actorApp().request('/mcp', { method: 'POST', headers: { 'nebartva-request': attestation(body) }, body })).status).toBe(503);
+});
+
+it('accepts an issuer principal from an Ilekun-signed attestation', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(allow))));
+  const response = await actorApp().request('/mcp', { method: 'POST', headers: { 'nebartva-request': attestation('{}', 'ilekun.laptop-1') }, body: '{}' });
+  expect(await response.json()).toEqual({ actor: 'ilekun.laptop-1' });
+});
+
+it('reads the upload digest from a relayed attestation and bounds the token at 32 KiB', () => {
+  const body = 'original';
+  expect(signedDigest(relayed(body))).toBe(createHash('sha256').update(body).digest('base64url'));
+  const large = relayed(body, undefined, { padding: 'p'.repeat(20 * 1024) });
+  expect(large.length).toBeGreaterThan(16 * 1024);
+  expect(signedDigest(large)).toBe(createHash('sha256').update(body).digest('base64url'));
+  expect(() => signedDigest(relayed(body, undefined, { padding: 'p'.repeat(MAX_ATTESTATION_BYTES) }))).toThrow();
+});
+
+it('parses the exact wire format of a Nebartva relayed attestation', async () => {
+  // relayed-attestation from Nebartva's pkg/nebartvamint/testdata/vectors.json
+  // (synthetic keys). It is addressed to another service, not Agora.
+  const vector = "REDACTED-FIXTURE-JWS";
+  expect(signedDigest(vector)).toBe('P_Vss6sgQPqi4dbDCcPyoRJi5V69ZsY4y9Kh6wVbdPU');
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(allow))));
+  expect((await actorApp().request('/mcp', { method: 'POST', headers: { 'nebartva-request': vector }, body: '{}' })).status).toBe(401);
+});
+
+it('accepts 32 KiB request headers on the Node listener', async () => {
+  const app = new Hono();
+  app.get('/', (c) => c.text(String(c.req.header('nebartva-request')?.length)));
+  const listen = (options: object) => new Promise<{ close: () => void; port: number }>((resolve) => {
+    const server = serve({ fetch: app.fetch, port: 0, hostname: '127.0.0.1', ...options }, (info) => resolve({ close: () => server.close(), port: info.port }));
+  });
+  const header = { 'nebartva-request': 'a'.repeat(32 * 1024) };
+  const configured = await listen({ serverOptions: NODE_SERVER_OPTIONS });
+  const defaults = await listen({});
+  try {
+    vi.unstubAllGlobals();
+    const accepted = await fetch(`http://127.0.0.1:${configured.port}/`, { headers: header });
+    expect(accepted.status).toBe(200);
+    expect(await accepted.text()).toBe(String(32 * 1024));
+    expect((await fetch(`http://127.0.0.1:${defaults.port}/`, { headers: header })).status).toBe(431);
+  } finally { configured.close(); defaults.close(); }
 });

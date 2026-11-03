@@ -28,3 +28,10 @@ and schema discovery on `/mcp`: `initialize`, the 2026-07-28 protocol's
 `server/discover` probe, `tools/list`, `skills/list`, `ping`,
 `notifications/initialized`, and `resources/read` of `skill://` URIs. Tool
 calls, uploads, and every other request require an applicable grant.
+
+`Nebartva-Request` may also carry a relayed attestation, up to 32 KiB. A
+Nebartva relay such as Ilekun sends one after rewriting an agent's request.
+After Nebartva allows it, Agora takes the agent from the inbound attestation it
+nests, so the artifacts belong to the original agent. The listener accepts
+request headers up to 64 KiB for this reason. Agent IDs may be Nebartva
+principal-issuer IDs such as `ilekun.laptop-1`.
