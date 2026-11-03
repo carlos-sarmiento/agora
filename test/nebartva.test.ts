@@ -148,12 +148,31 @@ it('asks for and uses the verified principal, passing the token through unread',
   expect(request.request_attestation).toBe('opaque-relayed-token');
 });
 
-it('fails closed on an allow without a principal from an older authority', async () => {
+// An authority that predates include_principal sends no principal; Agora then
+// reads the actor from the attestation Nebartva just verified.
+const relayedToken = (agent = 'helper', aud = 'agora') => compact({ version: 'nebartva.relayed-attestation.v1', relay_id: 'ilekun', aud,
+  inbound: compact({ version: 'nebartva.request-attestation.v1', aud: 'ilekun',
+    assertion: compact({ version: 'nebartva.local-session.v1', aud: 'nebartva-local-signer', agent_id: agent }) }) });
+
+it.each([
+  { name: 'a request attestation', token: () => attestation('{}'), actor: 'writer' },
+  { name: 'an issuer principal', token: () => attestation('{}', 'ilekun.laptop-1'), actor: 'ilekun.laptop-1' },
+  { name: 'a relayed attestation', token: () => relayedToken(), actor: 'helper' },
+])('falls back to the verified token for $name from an older authority', async ({ token, actor }) => {
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ...allow, principal: undefined }))));
-  expect((await post(attestation('{}'))).status).toBe(503);
-  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ...authenticated, principal: undefined }))));
-  const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
-  expect((await post(attestation(body), body)).status).toBe(503);
+  const response = await post(token());
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ actor });
+});
+
+it.each([
+  { name: 'another audience', token: () => relayedToken('helper', 'other-service') },
+  { name: 'a nested relay', token: () => compact({ version: 'nebartva.relayed-attestation.v1', aud: 'agora', inbound: relayedToken() }) },
+  { name: 'no inbound', token: () => compact({ version: 'nebartva.relayed-attestation.v1', aud: 'agora' }) },
+  { name: 'an opaque token', token: () => 'opaque' },
+])('rejects a fallback token with $name', async ({ token }) => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ...allow, principal: undefined }))));
+  expect((await post(token())).status).toBe(401);
 });
 
 it.each([

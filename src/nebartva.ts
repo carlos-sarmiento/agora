@@ -26,12 +26,30 @@ export const MAX_ATTESTATION_BYTES = 32 * 1024;
 // suffix (for example `ilekun.laptop-1`).
 const AGENT_ID = /^(?:[a-z0-9][a-z0-9_-]{0,63}|[a-z0-9][a-z0-9_-]{0,62}\.[a-z0-9-]{1,64})$/;
 const RUNTIME_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const RELAYED_VERSION = 'nebartva.relayed-attestation.v1';
+
+/**
+ * Fallback for an authority that predates `include_principal`: the actor of the
+ * attestation Nebartva has just verified. A relayed attestation addressed to
+ * Agora carries it in the inbound attestation it nests.
+ */
+function tokenAgent(attestation: string): string {
+  try {
+    let outer = claims(attestation);
+    if (outer.aud !== 'agora') throw new Error('invalid audience');
+    if (outer.version === RELAYED_VERSION) outer = claims(outer.inbound);
+    const inner = claims(outer.assertion);
+    if (outer.version !== 'nebartva.request-attestation.v1' ||
+        inner.version !== 'nebartva.local-session.v1' || inner.aud !== 'nebartva-local-signer' ||
+        typeof inner.agent_id !== 'string' || !inner.agent_id) throw new Error('invalid actor');
+    return inner.agent_id;
+  } catch { throw new AuthorizationError(401, 'Invalid Nebartva agent identity'); }
+}
 
 /**
  * The identity Nebartva verified, from its own answer. Agora asks for it with
- * `include_principal` and never decodes the attestation for identity: a relayed
- * attestation from a relay such as Ilekun carries the principal only inside the
- * inbound attestation it nests.
+ * `include_principal`, so it need not decode the attestation, which may be a
+ * relayed attestation from a relay such as Ilekun.
  */
 function principalAgent(decision: Record<string, unknown>): string {
   const principal = decision.principal as Record<string, unknown> | undefined;
@@ -139,7 +157,7 @@ export async function authorize(config: NebartvaConfig, c: Context<AppEnv>, dige
       if (!decision.authenticated) throw new AuthorizationError(401, 'Invalid Nebartva request identity');
       if (typeof decision.agent_id !== 'string' || !AGENT_ID.test(decision.agent_id)
           || !Number.isInteger(decision.expires_at) || Number(decision.expires_at) <= Date.now()/1000 || decision.retry || decision.reason
-          || principalAgent(decision) !== decision.agent_id) throw new Error('invalid identity');
+          || (decision.principal !== undefined && principalAgent(decision) !== decision.agent_id)) throw new Error('invalid identity');
       return decision.agent_id;
     }
     if (decision.version !== 'nebartva.request-authorization.v1' || typeof decision.allowed !== 'boolean' ||
@@ -152,9 +170,10 @@ export async function authorize(config: NebartvaConfig, c: Context<AppEnv>, dige
         (decision.expires_at !== null && Number(decision.expires_at) <= Date.now() / 1000))) {
       throw new Error('invalid allow');
     }
-    if (decision.allowed) return principalAgent(decision);
+    if (decision.allowed && decision.principal !== undefined) return principalAgent(decision);
   } catch (error) { if (error instanceof AuthorizationError) throw error; throw new AuthorizationError(503, 'Nebartva authority unavailable or invalid response'); }
-  throw new AuthorizationError(403, 'Standing Nebartva grant required');
+  if (!decision.allowed) throw new AuthorizationError(403, 'Standing Nebartva grant required');
+  return tokenAgent(attestation);
 }
 
 export function validateGrant(config: NebartvaConfig, authorization: string | undefined, value: unknown): object {

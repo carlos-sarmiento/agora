@@ -29,11 +29,12 @@ and schema discovery on `/mcp`: `initialize`, the 2026-07-28 protocol's
 `notifications/initialized`, and `resources/read` of `skill://` URIs. Tool
 calls, uploads, and every other request require an applicable grant.
 
-Every check sets `include_principal`, and Agora takes the acting agent only
-from the verified `principal` in Nebartva's answer, never by decoding the
-attestation. An answer without a principal fails closed, so this release needs
-a Nebartva authority that supports `include_principal`. `Nebartva-Request` may
-therefore also carry a relayed attestation, up to 32 KiB, which a Nebartva
+Every check sets `include_principal`, and Agora takes the acting agent from
+the verified `principal` in Nebartva's answer. Only an authority that predates
+`include_principal` omits it; Agora then reads the actor from the attestation
+Nebartva just verified, including the inbound attestation nested in a relayed
+one. A malformed `principal` fails closed. `Nebartva-Request` may also carry a
+relayed attestation, up to 32 KiB, which a Nebartva
 relay such as Ilekun sends after rewriting an agent's request; the artifacts
 belong to the original agent. Uploads still read the signed body digest from
 the token's outer `request` binding before streaming, which Nebartva then
