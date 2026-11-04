@@ -8,7 +8,7 @@
 (function () {
   'use strict';
 
-  // ---- Reading width and per-table wrapping -------------------------------
+  // ---- Reading width and page-wide table wrapping -------------------------------
   var widthSelect = document.querySelector('select[data-reading-width]');
   var readingColumn = document.querySelector('main.markdown');
   if (widthSelect && readingColumn) {
@@ -27,31 +27,23 @@
   }
 
   document.querySelectorAll('[data-rendered-body] table').forEach(function (table, index) {
-    var view = document.createElement('div');
-    view.className = 'table-view';
-    var controls = document.createElement('div');
-    controls.className = 'table-controls';
     var scroll = document.createElement('div');
     scroll.className = 'table-scroll';
     scroll.tabIndex = 0;
     scroll.setAttribute('role', 'region');
     scroll.setAttribute('aria-label', 'Table ' + (index + 1) + ', scroll horizontally when needed');
-    var button = document.createElement('button');
-    button.type = 'button';
-    button.textContent = 'Wrapping: On';
-    button.title = 'Toggle table value wrapping';
-    button.setAttribute('aria-pressed', 'true');
-    button.addEventListener('click', function () {
-      var noWrap = scroll.classList.toggle('no-wrap');
-      button.setAttribute('aria-pressed', String(!noWrap));
-      button.textContent = noWrap ? 'Wrapping: Off' : 'Wrapping: On';
-    });
-    table.before(view);
-    controls.appendChild(button);
-    view.appendChild(scroll);
-    view.appendChild(controls);
+    table.before(scroll);
     scroll.appendChild(table);
   });
+
+  var wrapButton = document.querySelector('[data-table-wrap]');
+  if (wrapButton && readingColumn) {
+    wrapButton.addEventListener('click', function () {
+      var noWrap = readingColumn.classList.toggle('tables-no-wrap');
+      wrapButton.setAttribute('aria-pressed', String(!noWrap));
+      wrapButton.textContent = noWrap ? 'Wrapping: Off' : 'Wrapping: On';
+    });
+  }
 
   // ---- Theme toggle --------------------------------------------------
   function toggleTheme() {
