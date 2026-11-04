@@ -41,7 +41,7 @@
     wrapButton.addEventListener('click', function () {
       var noWrap = readingColumn.classList.toggle('tables-no-wrap');
       wrapButton.setAttribute('aria-pressed', String(!noWrap));
-      wrapButton.textContent = noWrap ? 'Wrapping: Off' : 'Wrapping: On';
+      wrapButton.textContent = noWrap ? 'Table Wrapping: Off' : 'Table Wrapping: On';
     });
   }
 

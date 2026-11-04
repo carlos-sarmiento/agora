@@ -38,13 +38,13 @@ test('top-bar wrapping control updates all tables without widening the page', as
   const button = page.locator('.topbar [data-table-wrap]');
   await expect(button).toHaveCount(1);
   await expect(page.locator('.table-controls, .table-view')).toHaveCount(0);
-  await expect(button).toHaveText('Wrapping: On');
+  await expect(button).toHaveText('Table Wrapping: On');
   const first = regions.first();
   const before = (await first.boundingBox())!.height;
   expect(await first.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   await button.click();
   await expect(button).toHaveAttribute('aria-pressed', 'false');
-  await expect(button).toHaveText('Wrapping: Off');
+  await expect(button).toHaveText('Table Wrapping: Off');
   for (const region of await regions.all()) {
     await expect(region.locator('td').first()).toHaveCSS('white-space', 'nowrap');
     expect(await region.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
@@ -57,7 +57,7 @@ test('top-bar wrapping control updates all tables without widening the page', as
   await page.setViewportSize({ width: 375, height: 812 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375);
   await button.click();
-  await expect(button).toHaveText('Wrapping: On');
+  await expect(button).toHaveText('Table Wrapping: On');
   for (const region of await regions.all()) {
     await expect(region.locator('td').first()).toHaveCSS('white-space', 'normal');
   }
