@@ -12,23 +12,22 @@ test.beforeEach(async ({ context }) => {
   await context.addCookies([{ name: 'fixture_session', value: 'authenticated', url: f.base }]);
 });
 
-test('reading widths cycle, persist, and fit mobile screens', async ({ page }) => {
-  await page.setViewportSize({ width: 1600, height: 900 });
+test('reading width dropdown supports every size, persists, and fits mobile screens', async ({ page }) => {
+  await page.setViewportSize({ width: 2560, height: 900 });
   await page.goto(f.base + '/fixture/layout.md');
   const main = page.locator('main.markdown');
-  const button = page.locator('button[data-reading-width]');
-  for (const [label, width] of [['Narrow', 850], ['Wide', 1275], ['Full', 1600]] as const) {
-    await expect(button).toHaveText('Width: ' + label);
+  const select = page.getByRole('combobox', { name: 'Reading width' });
+  await expect(select).toHaveValue('narrow');
+  for (const [value, width] of [['full', 2560], ['double', 1700], ['narrow', 850], ['extra-wide', 2125], ['wide', 1275]] as const) {
+    await select.selectOption(value);
     expect((await main.boundingBox())!.width).toBe(width);
-    await button.click();
   }
-  await button.click();
   await page.reload();
-  await expect(button).toHaveText('Width: Wide');
+  await expect(select).toHaveValue('wide');
   await page.setViewportSize({ width: 375, height: 812 });
-  for (let i = 0; i < 3; i++) {
+  for (const value of ['narrow', 'wide', 'double', 'extra-wide', 'full']) {
+    await select.selectOption(value);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375);
-    await button.click();
   }
 });
 
@@ -36,13 +35,19 @@ test('tables wrap independently and scroll without widening the page', async ({ 
   await page.setViewportSize({ width: 900, height: 900 });
   await page.goto(f.base + '/fixture/layout.md');
   const regions = page.locator('.table-scroll');
-  const buttons = page.getByRole('button', { name: 'Wrap values' });
+  const buttons = page.locator('.table-controls button');
   await expect(buttons).toHaveCount(2);
+  await expect(buttons.first()).toHaveText('Wrapping: On');
+  const tableBox = (await regions.first().boundingBox())!;
+  const controlBox = (await buttons.first().boundingBox())!;
+  expect(controlBox.y).toBeGreaterThanOrEqual(tableBox.y + tableBox.height);
+  expect(controlBox.height).toBeLessThan(26);
   const first = regions.first();
   const before = (await first.boundingBox())!.height;
   expect(await first.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   await buttons.first().click();
   await expect(buttons.first()).toHaveAttribute('aria-pressed', 'false');
+  await expect(buttons.first()).toHaveText('Wrapping: Off');
   await expect(buttons.nth(1)).toHaveAttribute('aria-pressed', 'true');
   expect(await first.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
   expect((await first.boundingBox())!.height).toBeLessThan(before);
@@ -52,5 +57,6 @@ test('tables wrap independently and scroll without widening the page', async ({ 
   await page.setViewportSize({ width: 375, height: 812 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375);
   await buttons.first().click();
+  await expect(buttons.first()).toHaveText('Wrapping: On');
   expect(await first.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
 });

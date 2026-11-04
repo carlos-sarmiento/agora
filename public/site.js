@@ -9,26 +9,19 @@
   'use strict';
 
   // ---- Reading width and per-table wrapping -------------------------------
-  var widthButton = document.querySelector('[data-reading-width]');
+  var widthSelect = document.querySelector('select[data-reading-width]');
   var readingColumn = document.querySelector('main.markdown');
-  if (widthButton && readingColumn) {
-    var widths = ['narrow', 'wide', 'full'];
-    var widthLabels = ['Narrow', 'Wide', 'Full'];
-    var widthIndex = 0;
+  if (widthSelect && readingColumn) {
+    var widths = ['narrow', 'wide', 'double', 'extra-wide', 'full'];
     try {
-      widthIndex = Math.max(0, widths.indexOf(localStorage.getItem('agora:reading-width')));
+      var savedWidth = localStorage.getItem('agora:reading-width');
+      if (widths.indexOf(savedWidth) !== -1) widthSelect.value = savedWidth;
     } catch (e) { /* storage may be unavailable */ }
-    function applyReadingWidth() {
-      readingColumn.setAttribute('data-reading-width', widths[widthIndex]);
-      widthButton.textContent = 'Width: ' + widthLabels[widthIndex];
-      widthButton.title = 'Switch to ' + widthLabels[(widthIndex + 1) % widths.length].toLowerCase() + ' width';
-    }
-    applyReadingWidth();
-    widthButton.addEventListener('click', function () {
-      widthIndex = (widthIndex + 1) % widths.length;
-      applyReadingWidth();
+    readingColumn.setAttribute('data-reading-width', widthSelect.value);
+    widthSelect.addEventListener('change', function () {
+      readingColumn.setAttribute('data-reading-width', widthSelect.value);
       try {
-        localStorage.setItem('agora:reading-width', widths[widthIndex]);
+        localStorage.setItem('agora:reading-width', widthSelect.value);
       } catch (e) { /* storage may be unavailable */ }
     });
   }
@@ -45,16 +38,18 @@
     scroll.setAttribute('aria-label', 'Table ' + (index + 1) + ', scroll horizontally when needed');
     var button = document.createElement('button');
     button.type = 'button';
-    button.textContent = 'Wrap values';
+    button.textContent = 'Wrapping: On';
+    button.title = 'Toggle table value wrapping';
     button.setAttribute('aria-pressed', 'true');
     button.addEventListener('click', function () {
       var noWrap = scroll.classList.toggle('no-wrap');
       button.setAttribute('aria-pressed', String(!noWrap));
+      button.textContent = noWrap ? 'Wrapping: Off' : 'Wrapping: On';
     });
     table.before(view);
     controls.appendChild(button);
-    view.appendChild(controls);
     view.appendChild(scroll);
+    view.appendChild(controls);
     scroll.appendChild(table);
   });
 

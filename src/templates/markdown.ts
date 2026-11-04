@@ -90,7 +90,7 @@ export function markdownPage(opts: MarkdownPageOptions): string {
   const headerRight =
     metaBadges(meta, now, contentExpirationEnabled) +
     `<div class="btns">` +
-    `<button type="button" data-reading-width title="Change reading width">Width: Narrow</button>` +
+    `<select data-reading-width aria-label="Reading width"><option value="narrow">Width: Normal</option><option value="wide">Width: 1.5×</option><option value="double">Width: 2×</option><option value="extra-wide">Width: 2.5×</option><option value="full">Width: Full</option></select>` +
     `<button type="button" data-toggle-raw>Raw</button>` +
     `<button type="button" data-copy-md>Copy MD</button>` +
     `<button type="button" data-copy-html>Copy HTML</button>` +
