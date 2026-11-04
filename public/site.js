@@ -8,6 +8,56 @@
 (function () {
   'use strict';
 
+  // ---- Reading width and per-table wrapping -------------------------------
+  var widthButton = document.querySelector('[data-reading-width]');
+  var readingColumn = document.querySelector('main.markdown');
+  if (widthButton && readingColumn) {
+    var widths = ['narrow', 'wide', 'full'];
+    var widthLabels = ['Narrow', 'Wide', 'Full'];
+    var widthIndex = 0;
+    try {
+      widthIndex = Math.max(0, widths.indexOf(localStorage.getItem('agora:reading-width')));
+    } catch (e) { /* storage may be unavailable */ }
+    function applyReadingWidth() {
+      readingColumn.setAttribute('data-reading-width', widths[widthIndex]);
+      widthButton.textContent = 'Width: ' + widthLabels[widthIndex];
+      widthButton.title = 'Switch to ' + widthLabels[(widthIndex + 1) % widths.length].toLowerCase() + ' width';
+    }
+    applyReadingWidth();
+    widthButton.addEventListener('click', function () {
+      widthIndex = (widthIndex + 1) % widths.length;
+      applyReadingWidth();
+      try {
+        localStorage.setItem('agora:reading-width', widths[widthIndex]);
+      } catch (e) { /* storage may be unavailable */ }
+    });
+  }
+
+  document.querySelectorAll('[data-rendered-body] table').forEach(function (table, index) {
+    var view = document.createElement('div');
+    view.className = 'table-view';
+    var controls = document.createElement('div');
+    controls.className = 'table-controls';
+    var scroll = document.createElement('div');
+    scroll.className = 'table-scroll';
+    scroll.tabIndex = 0;
+    scroll.setAttribute('role', 'region');
+    scroll.setAttribute('aria-label', 'Table ' + (index + 1) + ', scroll horizontally when needed');
+    var button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = 'Wrap values';
+    button.setAttribute('aria-pressed', 'true');
+    button.addEventListener('click', function () {
+      var noWrap = scroll.classList.toggle('no-wrap');
+      button.setAttribute('aria-pressed', String(!noWrap));
+    });
+    table.before(view);
+    controls.appendChild(button);
+    view.appendChild(controls);
+    view.appendChild(scroll);
+    scroll.appendChild(table);
+  });
+
   // ---- Theme toggle --------------------------------------------------
   function toggleTheme() {
     var root = document.documentElement;

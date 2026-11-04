@@ -191,6 +191,9 @@ main.markdown {
   padding: clamp(2rem, 5vw, 4.5rem) clamp(1.25rem, 4vw, 3rem) 6rem;
 }
 
+main.markdown[data-reading-width="wide"] { max-width: 1275px; }
+main.markdown[data-reading-width="full"] { max-width: none; }
+
 .markdown .rendered {
   font-family: var(--font-body);
   font-size: 1.125rem;
@@ -291,6 +294,37 @@ main.markdown {
   margin: 1.5rem 0;
   font-family: var(--font-ui);
   font-size: 0.95rem;
+}
+
+.markdown .table-view { margin: 1.5rem 0; }
+.markdown .table-controls { display: flex; justify-content: flex-end; margin-bottom: 0.5rem; }
+.markdown .table-controls button {
+  padding: 0.35rem 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: 0.85rem var(--font-ui);
+  cursor: pointer;
+}
+.markdown .table-controls button[aria-pressed="true"] { border-color: var(--link); color: var(--link); }
+.markdown .table-scroll { max-width: 100%; overflow-x: auto; }
+.markdown .table-scroll table {
+  display: table;
+  width: auto;
+  max-width: none;
+  margin: 0;
+}
+.markdown .table-scroll th,
+.markdown .table-scroll td { white-space: normal; overflow-wrap: anywhere; }
+.markdown .table-scroll.no-wrap th,
+.markdown .table-scroll.no-wrap td { white-space: nowrap; overflow-wrap: normal; }
+
+@media print {
+  .markdown .table-controls { display: none; }
+  .markdown .table-scroll { overflow: visible; }
+  .markdown .table-scroll.no-wrap th,
+  .markdown .table-scroll.no-wrap td { white-space: normal; overflow-wrap: anywhere; }
 }
 
 .markdown thead th {
