@@ -1,5 +1,5 @@
 import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
-import { z } from 'zod';
+import { z } from 'zod/v3';
 import { validateProject } from './names.js';
 
 const httpUrl = z.string().url().refine((value) => {

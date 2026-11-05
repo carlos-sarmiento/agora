@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from 'zod/v3';
 import { validateName, validateProject } from './names.js';
 
 /** Secondary metadata must never hide otherwise valid content. */

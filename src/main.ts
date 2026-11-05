@@ -1,3 +1,4 @@
+import { AgoraTransfers } from './file-transfers.js';
 // Boot (order): load config (exit 1 on ConfigError, D40) → gitops init
 // → staging reload → recover → rebuildIndex → sweep once → serve. Web routes
 // beyond /mcp, /upload, and the P2 raw-bytes branch are P4/P5.
@@ -61,7 +62,9 @@ async function main(): Promise<void> {
     now,
   });
 
+  const transfers = config.nebartva ? await AgoraTransfers.create(config) : undefined;
   const { app, sweeper, knowledge } = buildApp({
+    transfers,
     config,
     gitops,
     store,
@@ -80,6 +83,7 @@ async function main(): Promise<void> {
   serve({ fetch: app.fetch, port: config.port, serverOptions: NODE_SERVER_OPTIONS }, (info) => {
     // Install the recurring sweep timer once the server is up.
     sweeper.start();
+    if (transfers) setInterval(() => { void transfers.engine.cleanup().catch(() => process.stderr.write('Transfer cleanup failed; will retry\n')); }, 60_000).unref();
     void knowledge.refresh().catch(() => process.stderr.write('Search indexing failed; will retry\n'));
     setInterval(() => { void knowledge.refresh().catch(() => undefined); }, 30000).unref(); // setInterval(sweep, 600_000).unref()
     process.stdout.write(`artifacts listening on :${info.port}\n`);

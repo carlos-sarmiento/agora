@@ -29,6 +29,7 @@ import { codePage } from '../templates/code.js';
 import { mediaPage } from '../templates/media.js';
 import { galleryPage } from '../templates/gallery.js';
 import { esc } from '../templates/layout.js';
+import { uniqueZipFolder } from '../gallery.js';
 import { WEBSITE_EXTENSIONS } from '../zip.js';
 
 /** Code-viewer extensions and the 512 KB threshold. */
@@ -303,21 +304,7 @@ function serveBundleFile(c: Context<AppEnv>, abs: string, rel: string): Response
   return c.body(Readable.toWeb(stream) as ReadableStream, partial ? 206 : 200);
 }
 
-function uniqueZipFolder(group: string, used: Set<string>): string {
-  const base = group
-    .normalize('NFKD')
-    .replace(/[^A-Za-z0-9._-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 80) || 'group';
-  let candidate = base;
-  let suffix = 2;
-  while (used.has(candidate.toLowerCase())) {
-    candidate = `${base}-${suffix}`;
-    suffix += 1;
-  }
-  used.add(candidate.toLowerCase());
-  return candidate;
-}
+
 
 /** Last path segment of a bundle subpath (for the Content-Disposition name). */
 function basename(rel: string): string {

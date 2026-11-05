@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { z } from 'zod';
+import { z } from 'zod/v3';
+import type { VerifiedAccess } from '@oripoto/nebartva-file-transfers';
 import type { Context } from 'hono';
 import type { AppEnv } from './server.js';
 
@@ -26,26 +27,6 @@ export const MAX_ATTESTATION_BYTES = 32 * 1024;
 // suffix (for example `ilekun.laptop-1`).
 const AGENT_ID = /^(?:[a-z0-9][a-z0-9_-]{0,63}|[a-z0-9][a-z0-9_-]{0,62}\.[a-z0-9-]{1,64})$/;
 const RUNTIME_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
-const RELAYED_VERSION = 'nebartva.relayed-attestation.v1';
-
-/**
- * Fallback for an authority that predates `include_principal`: the actor of the
- * attestation Nebartva has just verified. A relayed attestation addressed to
- * Agora carries it in the inbound attestation it nests.
- */
-function tokenAgent(attestation: string): string {
-  try {
-    let outer = claims(attestation);
-    if (outer.aud !== 'agora') throw new Error('invalid audience');
-    if (outer.version === RELAYED_VERSION) outer = claims(outer.inbound);
-    const inner = claims(outer.assertion);
-    if (outer.version !== 'nebartva.request-attestation.v1' ||
-        inner.version !== 'nebartva.local-session.v1' || inner.aud !== 'nebartva-local-signer' ||
-        typeof inner.agent_id !== 'string' || !inner.agent_id) throw new Error('invalid actor');
-    return inner.agent_id;
-  } catch { throw new AuthorizationError(401, 'Invalid Nebartva agent identity'); }
-}
-
 /**
  * The identity Nebartva verified, from its own answer. Agora asks for it with
  * `include_principal`, so it need not decode the attestation, which may be a
@@ -114,7 +95,7 @@ export function isMcpDiscovery(method: string, path: string, body: Uint8Array): 
   } catch { return false; }
 }
 
-export async function authorize(config: NebartvaConfig, c: Context<AppEnv>, digest: string, discovery = false): Promise<string> {
+export async function authorizeVerified(config: NebartvaConfig, c: Context<AppEnv>, digest: string, discovery = false): Promise<VerifiedAccess> {
   const attestation = uniqueHeader(c, 'nebartva-request');
   if (!attestation) throw new AuthorizationError(401, 'Nebartva attestation required');
   const headers: Record<string, string> = {};
@@ -158,7 +139,8 @@ export async function authorize(config: NebartvaConfig, c: Context<AppEnv>, dige
       if (typeof decision.agent_id !== 'string' || !AGENT_ID.test(decision.agent_id)
           || !Number.isInteger(decision.expires_at) || Number(decision.expires_at) <= Date.now()/1000 || decision.retry || decision.reason
           || (decision.principal !== undefined && principalAgent(decision) !== decision.agent_id)) throw new Error('invalid identity');
-      return decision.agent_id;
+      principalAgent(decision);
+      return verifiedAccess(decision);
     }
     if (decision.version !== 'nebartva.request-authorization.v1' || typeof decision.allowed !== 'boolean' ||
         typeof decision.retry !== 'boolean' || !(decision.expires_at === null || Number.isInteger(decision.expires_at))) {
@@ -170,10 +152,21 @@ export async function authorize(config: NebartvaConfig, c: Context<AppEnv>, dige
         (decision.expires_at !== null && Number(decision.expires_at) <= Date.now() / 1000))) {
       throw new Error('invalid allow');
     }
-    if (decision.allowed && decision.principal !== undefined) return principalAgent(decision);
+    if (decision.allowed && decision.principal !== undefined) { principalAgent(decision); return verifiedAccess(decision); }
   } catch (error) { if (error instanceof AuthorizationError) throw error; throw new AuthorizationError(503, 'Nebartva authority unavailable or invalid response'); }
   if (!decision.allowed) throw new AuthorizationError(403, 'Standing Nebartva grant required');
-  return tokenAgent(attestation);
+  throw new AuthorizationError(503, 'Nebartva verified principal required');
+}
+
+function verifiedAccess(decision: Record<string, unknown>): VerifiedAccess {
+  const principal = decision.principal as Record<string, unknown>;
+  principalAgent(decision);
+  return { agentId: principal.agent_id as string,
+    sessionFingerprint: principal.session_fingerprint as string,
+    grantExpiresAt: decision.expires_at === null ? Math.floor(Date.now() / 1000) + 300 : Number(decision.expires_at) };
+}
+export async function authorize(config: NebartvaConfig, c: Context<AppEnv>, digest: string, discovery = false): Promise<string> {
+  return (await authorizeVerified(config, c, digest, discovery)).agentId;
 }
 
 export function validateGrant(config: NebartvaConfig, authorization: string | undefined, value: unknown): object {

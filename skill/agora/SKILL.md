@@ -8,8 +8,8 @@ name: agora
 Agora is the operator's durable knowledge collection and artifact viewer. Documents
 are mostly Markdown, grouped into projects with optional nested folders.
 Agents browse, search, read, and maintain the collection through MCP. Humans
-open viewing links through the OIDC provider. Agent MCP and uploads retain their
-configured authentication, including bearer access; never send a human through
+open viewing links through the OIDC provider. Agent MCP and transfers use their
+configured Nebartva authentication; never send a human through
 an agent credential flow.
 
 ## Nebartva grant
@@ -127,14 +127,38 @@ folder structures simple and allow information to accumulate naturally.
 Existing `publish_artifact`, `get_artifact`, `list_artifacts`, `delete_artifact`,
 `update_expiry`, and gallery tools remain available. For non-inline files:
 
-1. POST raw bytes to `{base_url}/upload` with configured agent authentication.
-2. Pass the returned `upload_handle` to `publish_artifact`, with `project`,
-   `name`, and a meaningful `description` on first publish.
-3. Use `organize_knowledge` if the artifact belongs in a folder.
+1. Call `files_prepare_upload` with operation `agora.artifact.publish`, strict
+   context `{project, name, kind}`, filename, media type, size, and SHA-256 as
+   canonical unpadded base64url. Use the normalized target names and explicit
+   `kind` (`auto`, `bundle`, or `static_site`).
+2. Save its descriptor and upload bytes with
+   `nebartva-http upload --metadata transfer.json --file /absolute/source`.
+3. Pass the descriptor's `transfer_id` to `publish_artifact` with the same
+   project, name, kind, and a meaningful description on first publish.
+4. Use `organize_knowledge` if the artifact belongs in a folder.
 
-A handle is single-use and consumed only after successful publication. Files
-are permanent unless the server explicitly enables content expiration. Do not
-set expiry for durable knowledge without a reason from the task.
+For gallery creation, prepare each image with operation
+`agora.gallery.create_image` and context `{project, gallery, name}`. For an
+update's `add` operation, use `agora.gallery.add_image` with that context.
+Pass `transfer_id` on each image or add operation. Rejected creation inputs
+remain reusable for their original operation and target.
+
+To download a full file or archive, call `download_artifact` with project and
+name; add `gallery: true` for a gallery ZIP. Save `result_transfer`, poll
+`files_transfer_status` while preparing, and run
+`nebartva-http download --metadata transfer.json --file /absolute/destination`.
+Release temporary bytes with `files_release_transfer` when finished. Browser
+viewing URLs serve humans; full file bytes never travel through MCP.
+
+A transfer is bound to its verified agent session, operation, and exact target.
+It is single-use and consumed only after confirmed publication. Never retry an
+uncertain publication automatically; its claim remains pending reconciliation.
+The old `/upload` endpoint is retired in Nebartva-enabled deployments.
+Standalone deployments without Nebartva retain their separately configured
+legacy upload workflow; follow their advertised tool schema.
+
+Files are permanent unless the server explicitly enables content expiration.
+Do not set expiry for durable knowledge without a reason from the task.
 
 A single HTML report can be uploaded directly. For a multi-file website, zip
 the contents of the build directory (`index.html` at the ZIP root), upload it,
@@ -155,9 +179,11 @@ runs. External resources require normal browser CORS support.
 
 **Do not publish a website as `bundle`.** That kind is for non-website file
 collections and rejects HTML, CSS, JavaScript and related website files. The
-upload handle remains reusable after rejection: retry with `static_site` and the
-correct `base_path`. For an archive download, use `kind: "auto"` and a `.zip`
-name. Missing `index.html` or an incorrect base path also rejects publication.
+transfer remains reusable for the original operation after rejection. Changing
+`kind` requires preparing a new transfer with `static_site` in its context and
+the correct `base_path`; release the rejected transfer. For an archive download,
+use `kind: "auto"` and a `.zip` name. Missing `index.html` or an incorrect base
+path also rejects publication.
 
 The embedded viewer is retired. Existing website bundles return a migration
 message. To migrate, re-upload the ZIP and deliberately overwrite the same

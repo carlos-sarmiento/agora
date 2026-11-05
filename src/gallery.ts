@@ -337,3 +337,20 @@ export async function prepareGalleryImage(
     contentType: mimeFor(ext),
   };
 }
+
+export function uniqueZipFolder(group: string, used: Set<string>): string {
+  const normalized = group
+    .normalize('NFKD')
+    .replace(/[^A-Za-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80);
+  const base = !normalized || normalized === '.' || normalized === '..' ? 'group' : normalized;
+  let candidate = base;
+  let suffix = 2;
+  while (used.has(candidate.toLowerCase())) {
+    candidate = `${base}-${suffix}`;
+    suffix += 1;
+  }
+  used.add(candidate.toLowerCase());
+  return candidate;
+}

@@ -1,10 +1,13 @@
+import { registerHono } from '@oripoto/nebartva-file-transfers/adapters';
+import type { VerifiedAccess } from '@oripoto/nebartva-file-transfers';
+import type { AgoraTransfers } from './file-transfers.js';
 import { Knowledge } from './knowledge.js';
 import { registerKnowledgeRoutes } from './routes/knowledge.js';
 // Hono app assembly + bearerAuth middleware. Mounts /mcp and /upload
 // (both bearer-guarded), the P4 web viewer/dashboard routes (routes/web.ts,
 // §5.10), and the P5 special routes + /healthz, which live in web.ts.
 
-import { isMcpDiscovery, authorize, AuthorizationError, signedDigest, uniqueHeader, validateGrant } from './nebartva.js';
+import { isMcpDiscovery, authorizeVerified, AuthorizationError, signedDigest, uniqueHeader, validateGrant } from './nebartva.js';
 import { bodyLimit } from 'hono/body-limit';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { Hono } from 'hono';
@@ -21,9 +24,10 @@ import { registerWebRoutes } from './routes/web.js';
 import { notFoundPage } from './templates/notfound.js';
 import { buildMcpServer, type McpDeps } from './mcp-tools.js';
 
-export type AppEnv = { Bindings: HttpBindings; Variables: { identity: string; human?: boolean; rawArtifact?: boolean; staticOrigin?: boolean; uploadDigest?: string } };
+export type AppEnv = { Bindings: HttpBindings; Variables: { identity: string; verified?: VerifiedAccess; human?: boolean; rawArtifact?: boolean; staticOrigin?: boolean; uploadDigest?: string } };
 
 export interface ServerDeps {
+  transfers?: AgoraTransfers;
   config: Config;
   gitops: GitOps;
   store: Store;
@@ -59,10 +63,14 @@ export function makeBearerAuth(config: Config): MiddlewareHandler<AppEnv> {
     try {
       const attestation = uniqueHeader(c, 'nebartva-request');
       if (config.nebartva && attestation) {
+        if (['authorization', 'cookie', 'agent-session'].some(name => c.req.header(name) !== undefined))
+          throw new AuthorizationError(401, 'Mixed agent credentials are forbidden');
         const upload = c.req.path === '/upload';
         const body = upload ? Buffer.alloc(0) : Buffer.from(await c.req.arrayBuffer());
         const digest = upload ? signedDigest(attestation) : createHash('sha256').update(body).digest('base64url');
-        c.set('identity', await authorize(config.nebartva, c, digest, !upload && isMcpDiscovery(c.req.method, c.req.path, body)));
+        const access = await authorizeVerified(config.nebartva, c, digest, !upload && isMcpDiscovery(c.req.method, c.req.path, body));
+        c.set('identity', access.agentId);
+        c.set('verified', access);
         if (upload) c.set('uploadDigest', digest);
         await next();
         return;
@@ -92,6 +100,7 @@ export function makeBearerAuth(config: Config): MiddlewareHandler<AppEnv> {
 
 export function buildApp(deps: ServerDeps): BuiltApp {
   const { config, gitops, store, staging, repoDir, version, now } = deps;
+  if (config.nebartva && !deps.transfers) throw new Error('Nebartva-enabled Agora requires the shared file-transfer engine');
   const app = new Hono<AppEnv>();
   const bearerAuth = makeBearerAuth(config);
   const knowledge = new Knowledge(store, config);
@@ -109,7 +118,7 @@ export function buildApp(deps: ServerDeps): BuiltApp {
       }
     }
 
-    if (['/mcp','/upload','/grants/validate'].includes(c.req.path)) return next();
+    if (['/mcp','/upload','/grants/validate'].includes(c.req.path) || c.req.path.startsWith('/mcp/transfers/')) return next();
     if (c.req.path === '/healthz' && config.browser_auth) return c.json({status:'ok'});
     if (c.req.header('authorization')) {
       const rejected = await bearerAuth(c, next);
@@ -146,8 +155,18 @@ export function buildApp(deps: ServerDeps): BuiltApp {
   const sweeper = new Sweeper({ store, staging, now });
 
   const mcpDeps: McpDeps = { config, store, staging, repoDir, now, knowledge };
-  registerMcpRoutes(app, bearerAuth, (identity) => buildMcpServer(identity, mcpDeps, version));
-  registerUploadRoute(app, bearerAuth, { config, staging, now });
+  registerMcpRoutes(app, bearerAuth, (identity, context) => buildMcpServer(identity, {
+    ...mcpDeps, transfers: deps.transfers,
+    ...(context ? { transferRequest: { context, verified: context.get('verified') } } : {}),
+  }, version));
+  if (deps.transfers) {
+    registerHono(app, deps.transfers.engine, {
+      request: context => ({ context: context as import('hono').Context<AppEnv> }),
+      pathQuery: context => (context.env?.incoming?.url as string | undefined) ?? new URL(context.req.url).pathname + new URL(context.req.url).search,
+      claimedBodyDigest: context => signedDigest(uniqueHeader(context as import('hono').Context<AppEnv>, 'nebartva-request') ?? ''),
+    });
+    app.post('/upload', c => c.json({ error: 'retired', message: 'Use files_prepare_upload and nebartva-http upload' }, 410));
+  } else registerUploadRoute(app, bearerAuth, { config, staging, now });
 
   // Web viewer + dashboard, /healthz, and the special routes
   // (/favicon.ico, /robots.txt, bare /{project}) — all live in routes/web.ts.

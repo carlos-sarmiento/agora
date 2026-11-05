@@ -11,6 +11,13 @@ import { Store } from '../src/store.js';
 import { Staging } from '../src/staging.js';
 import { buildApp } from '../src/server.js';
 import { loadConfig } from '../src/config.js';
+import { uniqueZipFolder } from '../src/gallery.js';
+
+it('keeps gallery ZIP folders inside the archive root and distinct', () => {
+  const used = new Set<string>();
+  expect(['.', '..', '/', 'GROUP', 'group'].map(group => uniqueZipFolder(group, used)))
+    .toEqual(['group', 'group-2', 'group-3', 'GROUP-4', 'group-5']);
+});
 
 const TOKEN = 'gallery-token-0123456789';
 const ACCEPT = 'application/json, text/event-stream';

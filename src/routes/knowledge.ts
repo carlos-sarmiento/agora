@@ -5,7 +5,7 @@ import type { Knowledge } from '../knowledge.js';
 import { organize, organizeSchema } from '../knowledge-tools.js';
 import { ArtifactError } from '../store.js';
 import { esc, layout } from '../templates/layout.js';
-import { z } from 'zod';
+import { z } from 'zod/v3';
 import { folderSchema, projectSchema } from '../organization.js';
 import { kaziLink } from '../templates/projects.js';
 

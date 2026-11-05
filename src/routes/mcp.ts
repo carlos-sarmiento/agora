@@ -3,15 +3,14 @@
 // the response directly to the Node `outgoing` object, so we return
 // RESPONSE_ALREADY_SENT. GET/DELETE ⇒ 405 JSON-RPC.
 
-import type { Hono, MiddlewareHandler } from 'hono';
+import type { Hono, MiddlewareHandler, Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { RESPONSE_ALREADY_SENT } from '@hono/node-server/utils/response';
-import type { HttpBindings } from '@hono/node-server';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { mcpSkillResponse } from '../mcp-skills.js';
 
-type Env = { Bindings: HttpBindings; Variables: { identity: string } };
+type Env = import('../server.js').AppEnv;
 
 const methodNotAllowed = {
   jsonrpc: '2.0' as const,
@@ -26,7 +25,7 @@ const methodNotAllowed = {
 export function registerMcpRoutes(
   app: Hono<Env>,
   bearerAuth: MiddlewareHandler<Env>,
-  buildServer: (identity: string) => McpServer,
+  buildServer: (identity: string, context?: Context<Env>) => McpServer,
 ): void {
   app.post('/mcp', bodyLimit({ maxSize: 16 * 1024 * 1024 }), bearerAuth, async (c) => {
     const { incoming, outgoing } = c.env; // R7
@@ -38,7 +37,7 @@ export function registerMcpRoutes(
     }
     const skillResponse = mcpSkillResponse(body);
     if (skillResponse !== undefined) return c.json(skillResponse);
-    const server = buildServer(c.get('identity')); // fresh per request
+    const server = buildServer(c.get('identity'), c); // fresh per request
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,

@@ -158,11 +158,11 @@ it.each([
   { name: 'a request attestation', token: () => attestation('{}'), actor: 'writer' },
   { name: 'an issuer principal', token: () => attestation('{}', 'ilekun.laptop-1'), actor: 'ilekun.laptop-1' },
   { name: 'a relayed attestation', token: () => relayedToken(), actor: 'helper' },
-])('falls back to the verified token for $name from an older authority', async ({ token, actor }) => {
+])('requires an authority-verified session principal for $name', async ({ token, actor }) => {
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ...allow, principal: undefined }))));
   const response = await post(token());
-  expect(response.status).toBe(200);
-  expect(await response.json()).toEqual({ actor });
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({ error: 'Nebartva verified principal required' });
 });
 
 it.each([
@@ -170,9 +170,9 @@ it.each([
   { name: 'a nested relay', token: () => compact({ version: 'nebartva.relayed-attestation.v1', aud: 'agora', inbound: relayedToken() }) },
   { name: 'no inbound', token: () => compact({ version: 'nebartva.relayed-attestation.v1', aud: 'agora' }) },
   { name: 'an opaque token', token: () => 'opaque' },
-])('rejects a fallback token with $name', async ({ token }) => {
+])('does not decode an unverified fallback token with $name', async ({ token }) => {
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ...allow, principal: undefined }))));
-  expect((await post(token())).status).toBe(401);
+  expect((await post(token())).status).toBe(503);
 });
 
 it.each([

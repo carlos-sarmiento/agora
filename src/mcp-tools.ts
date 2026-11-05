@@ -1,3 +1,7 @@
+import { TransferAdmissionError } from './transfer-admission.js';
+import { registerMCP } from '@oripoto/nebartva-file-transfers/adapters';
+import { TransferFailure } from '@oripoto/nebartva-file-transfers';
+import type { AgoraTransfers, TransferRequest, ClaimedUpload, TransferInput } from './file-transfers.js';
 import { registerKnowledgeTools } from './knowledge-tools.js';
 import { Knowledge } from './knowledge.js';
 import { advertiseMcpSkills } from './mcp-skills.js';
@@ -8,7 +12,7 @@ import { advertiseMcpSkills } from './mcp-skills.js';
 // Content arrives via an upload handle; kind:'bundle' unpacks a zip through
 // the store's atomic claim path.
 
-import { z } from 'zod';
+import { z } from 'zod/v3';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { Config } from './config.js';
 import {
@@ -31,6 +35,8 @@ import { filterAdditionalProjects } from './organization.js';
 
 export interface McpDeps {
   knowledge?: Knowledge;
+  transfers?: AgoraTransfers;
+  transferRequest?: TransferRequest;
   config: Config;
   store: Store;
   staging: Staging;
@@ -140,7 +146,52 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
   const { config, store, staging, repoDir, now } = deps;
   const server = new McpServer({ name: 'agora', version });
   advertiseMcpSkills(server);
+  const inputTransferId = (value: object): string | undefined => {
+    const record = value as Record<string, unknown>;
+    const id = record[deps.transfers ? 'transfer_id' : 'upload_handle'];
+    return typeof id === 'string' ? id : undefined;
+  };
+  const uploads = new Map<string, ClaimedUpload>();
+  let consumed = new Set<string>();
+  let transferSignal: AbortSignal | undefined;
+  let transferAdmission: (() => void) | undefined;
+  if (deps.transfers && deps.transferRequest) registerMCP(server, deps.transfers.engine, { request: () => deps.transferRequest! });
+  const resolveUpload = (id: string) => {
+    if (!deps.transfers) { const old = staging.resolveForRead(id); return { binPath: old.binPath, sizeBytes: old.record.size_bytes, claimedPath: staging.claimedPath(id) }; }
+    const upload = uploads.get(id);
+    if (!upload) throw new StagingError('Upload must be claimed for this operation');
+    return upload;
+  };
+  const consumeUpload = async (id: string) => {
+    if (deps.transfers) consumed.add(id); else await staging.consume(id);
+  };
+  async function withUploads(inputs: TransferInput[], action: () => Promise<ToolResult>): Promise<ToolResult> {
+    if (!deps.transfers) return action();
+    if (!deps.transferRequest) return fail('bad_request', 'Verified Nebartva request required');
+    try {
+      return await deps.transfers.runUploads(deps.transferRequest, inputs, async (claimed, accepted, signal, admit) => {
+        for (const [id, upload] of claimed) uploads.set(id, upload);
+        consumed = accepted;
+        transferSignal = signal;
+        transferAdmission = admit;
+        return action();
+      });
+    } catch (error) {
+      if (error instanceof TransferFailure) return { content: [{ type: 'text', text: JSON.stringify(error.envelope()) }], isError: true };
+      return fail('internal', 'File transfer operation failed; outcome may be uncertain');
+    } finally { uploads.clear(); transferSignal = undefined; transferAdmission = undefined; }
+  }
+
   if (deps.knowledge) registerKnowledgeTools(server, deps.knowledge, identity);
+
+  if (deps.transfers && deps.transferRequest) server.registerTool('download_artifact', {
+    description: 'Prepare original artifact bytes, an artifact ZIP, or a gallery ZIP for download through nebartva-http.',
+    inputSchema: { project: z.string(), name: z.string(), gallery: z.boolean().optional() },
+    annotations: { readOnlyHint: true },
+  }, async args => {
+    try { return ok({ result_transfer: await deps.transfers!.download(deps.transferRequest!, store, args.project, args.name, args.gallery) }); }
+    catch (error) { if (error instanceof TransferFailure) return { content: [{ type: 'text' as const, text: JSON.stringify(error.envelope()) }], isError: true }; return fail('internal', 'Download preparation failed'); }
+  });
 
   // ---- publish_artifact ---------------------------------------------------
   server.registerTool(
@@ -148,14 +199,14 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
     {
       title: 'Publish artifact',
       description:
-        "Publish an uploaded artifact to the Agora host and get a shareable URL. First upload raw bytes to {base_url}/upload using your configured authentication. Nebartva agents use nebartva-http --service agora --url {base_url}/upload --body-file /absolute/path; legacy agents use their bearer token. Then provide the returned upload_handle here. File bytes are not accepted directly in MCP calls. kind:'static_site' explicitly publishes a website ZIP, with index.html at the ZIP root. REQUIRED base_path is /{normalized-project}/{normalized-name}/: build with that prefix or relative asset URLs; /assets/... points to the content hostname root and will not resolve inside your site. Agora never rewrites paths. Static hosting serves native HTML, CSS, JS/modules/dynamic imports, images, fonts, media, workers, WASM and fetch/XHR. Nested directories serve index.html; missing files return 404, with no SPA fallback. Compile packages before uploading. kind:'bundle' is only a collection of non-website files; HTML/CSS/JS and other website files are rejected with a reusable upload handle. Use kind:'auto' and a .zip name for archive downloads. The embedded viewer is retired. Standalone HTML remains supported. description is required on first publish. Existing names require deliberate overwrite:true. Content is permanent unless TTL enforcement is enabled." +
+        "Publish a prepared transfer to Agora. Call files_prepare_upload with operation agora.artifact.publish and context {project,name,kind}, upload through nebartva-http, then pass transfer_id. kind defaults to auto; static_site requires the exact base_path /{project}/{name}/ and a website ZIP. bundle is a collection of non-website files. description is required on first publication. Existing names require deliberate overwrite:true. File bytes never enter MCP. Never automatically retry an uncertain publication." +
         (config.browser_auth && !config.static_base_url
           ? " Static site publication is currently unavailable: the operator must configure static_base_url."
           : " Static site publication is enabled."),
       inputSchema: {
         project: z.string(),
         name: z.string(),
-        upload_handle: z.string().optional(),
+        ...(deps.transfers ? { transfer_id: z.string().optional() } : { upload_handle: z.string().optional() }),
         kind: z.enum(['auto', 'bundle', 'static_site']).optional(),
         base_path: z.string().optional().describe('Required for static_site: exactly /{normalized-project}/{normalized-name}/. Confirms the build uses this base path or relative URLs; leading / URLs refer to the content host root.'),
         description: z.string().optional(),
@@ -171,13 +222,16 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
           .optional(),
       },
     },
-    async (args): Promise<ToolResult> => handlePublish(args),
+    async (raw: Parameters<typeof handlePublish>[0] & { upload_handle?: string }): Promise<ToolResult> => {
+      const args = { ...raw, transfer_id: raw.transfer_id ?? raw.upload_handle };
+      return withUploads(args.transfer_id ? [{ id: args.transfer_id, operation: 'agora.artifact.publish', context: { project: normalizeName(args.project), name: normalizeName(args.name), kind: args.kind ?? 'auto' } }] : [], () => handlePublish(args));
+    },
   );
 
   async function handlePublish(args: {
     project: string;
     name: string;
-    upload_handle?: string;
+    transfer_id?: string;
     kind?: 'auto' | 'bundle' | 'static_site';
     base_path?: string;
     description?: string;
@@ -189,8 +243,8 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
     if ('content' in names) return names; // ToolResult
     const { project, name } = names;
 
-    if (args.upload_handle === undefined) {
-      return fail('bad_request', 'provide upload_handle from POST /upload');
+    if (args.transfer_id === undefined) {
+      return fail('bad_request', 'provide transfer_id from files_prepare_upload');
     }
 
     // TTL: handler applies default + range check.
@@ -211,7 +265,7 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
       if (args.base_path !== expected)
         return fail('bad_request', `static_site requires base_path: "${expected}". Build with this base path or relative asset URLs; leading / URLs refer to the content host root. Agora does not rewrite paths.`);
       if (config.browser_auth && !config.static_base_url)
-        return fail('bad_request', 'static_site is unavailable until the operator configures an authenticated static_base_url on a dedicated hostname. Your upload_handle is still reusable.');
+        return fail('bad_request', 'static_site is unavailable until the operator configures an authenticated static_base_url on a dedicated hostname. Your transfer_id is still reusable.');
     } else if (args.base_path !== undefined) {
       return fail('bad_request', 'base_path is only valid with kind: static_site');
     }
@@ -232,10 +286,10 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
     // validation FIRST, then extracts — a rejection surfaces the exact
     // ZipError code and leaves the handle claimable.
     if (kind === 'bundle' || kind === 'static_site') {
-      if (args.upload_handle !== undefined) {
-        return handlePublishBundleFromHandle(args.upload_handle, core);
+      if (args.transfer_id !== undefined) {
+        return handlePublishBundleFromHandle(args.transfer_id, core);
       }
-      return fail('bad_request', 'bundle content must be uploaded with upload_handle');
+      return fail('bad_request', 'bundle content must be uploaded with transfer_id');
     }
 
     // ---- kind: auto -------------------------------------------------------
@@ -249,8 +303,8 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
       return fail('forbidden_extension', `extension not allowed: .${ext}`);
     }
 
-    // upload_handle: read the staged bytes, publish, consume only on success.
-    return handlePublishFromHandle(args.upload_handle, core);
+    // transfer_id: read the staged bytes, publish, consume only on success.
+    return handlePublishFromHandle(args.transfer_id, core);
   }
 
   interface PublishCore {
@@ -265,18 +319,13 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
   }
 
   async function handlePublishFromHandle(handle: string, core: PublishCore): Promise<ToolResult> {
-    // rename-claim: resolve the handle to its `.bin` (still on disk, still
-    // registered), then let store.publish atomically `fs.rename` it into the
-    // tree — the rename IS the claim, so a concurrent second claim of the same
-    // handle fails inside publish (ENOENT ⇒ internal, but the record is dropped
-    // by whoever won, so a re-issued call sees bad_handle). The handle is
-    // consumed ONLY on success: on any publish error the record + `.bin`
-    // stay intact (the failure path renames the `.bin` back), so it remains
-    // claimable until purge.
+    // Shared uploads arrive here only inside an owned, operation-bound claim.
+    // The store may rename the disposable domain copy; canonical transfer bytes
+    // stay immutable until the shared engine confirms this operation's outcome.
     let claim: { binPath: string; sizeBytes: number };
     try {
-      const resolved = staging.resolveForRead(handle);
-      claim = { binPath: resolved.binPath, sizeBytes: resolved.record.size_bytes };
+      const resolved = resolveUpload(handle);
+      claim = { binPath: resolved.binPath, sizeBytes: resolved.sizeBytes };
     } catch (e) {
       // N7: only an unknown/consumed handle is bad_handle. resolveForRead throws
       // exactly StagingError for that; anything else is a real fault ⇒ internal.
@@ -290,40 +339,30 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
     // Consume the record only on success. The `.bin` was already renamed away
     // by store.publish, so this just clears the record + `.json` mirror.
     if (!result.isError) {
-      await staging.consumeRecord(handle).catch(() => undefined);
+      if (deps.transfers) consumed.add(handle); else await staging.consumeRecord(handle).catch(() => undefined);
     }
     return result;
   }
 
-  /**
-   * Publish a bundle from an upload handle. The claim is atomic and lives
-   * INSIDE the store's mutex: the store renames the `.bin` to `.claimed` (the
-   * rename IS the claim), then magic-checks + D20-validates + extracts from the
-   * claimed path. A concurrent loser's rename finds the `.bin` gone ⇒
-   * StagedBytesGoneError ⇒ bad_handle (consistent with the single-file path).
-   * On overall success we `consume` the handle (delete the claimed bytes +
-   * record). On ANY failure (bad_handle race, not_a_zip, zip_unsafe,
-   * forbidden_extension, internal) the store has already renamed the bytes back
-   * to `.bin`, so the handle stays claimable — nothing is consumed here.
-   */
+  /** Publish an archive from its claimed domain copy, then confirm consumption. */
   async function handlePublishBundleFromHandle(handle: string, core: PublishCore): Promise<ToolResult> {
     // resolveForRead only confirms the handle is known and its `.bin` is still
     // on disk (bad_handle otherwise). The magic-byte gate now runs in the store
     // against the CLAIMED path so it is inside the mutex, after the atomic claim.
     try {
-      staging.resolveForRead(handle);
+      resolveUpload(handle);
     } catch (e) {
       if (e instanceof StagingError) return fail('bad_handle', e.message);
       return fail('internal', e instanceof Error ? e.message : String(e));
     }
 
     const result = await publishToStore(
-      { bundleStaged: { binPath: staging.binPath(handle), claimedPath: staging.claimedPath(handle) } },
+      { bundleStaged: { binPath: resolveUpload(handle).binPath, claimedPath: resolveUpload(handle).claimedPath } },
       core,
     );
     // Consume (delete the claimed bytes + `.json` + record) ONLY on success.
     if (!result.isError) {
-      await staging.consume(handle).catch(() => undefined);
+      await consumeUpload(handle).catch(() => undefined);
     }
     return result;
   }
@@ -344,6 +383,8 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
       git_origin: core.gitOrigin,
       kind: core.kind === 'auto' ? undefined : core.kind,
       ...source,
+      transferSignal,
+      transferAdmission,
     };
     try {
       const meta = await store.publish(input, identity);
@@ -470,7 +511,7 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
 
   const galleryImageSchema = z.object({
     name: z.string(),
-    upload_handle: z.string(),
+    ...(deps.transfers ? { transfer_id: z.string() } : { upload_handle: z.string() }),
     caption: z.string().nullable().optional(),
     alt: z.string().nullable().optional(),
     group: z.string().nullable().optional(),
@@ -480,7 +521,7 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
     op: z.enum(['add', 'remove', 'rename', 'update_image', 'update_gallery', 'set_expiry']),
     name: z.string().optional(),
     new_name: z.string().optional(),
-    upload_handle: z.string().optional(),
+    ...(deps.transfers ? { transfer_id: z.string().optional() } : { upload_handle: z.string().optional() }),
     caption: z.string().nullable().optional(),
     alt: z.string().nullable().optional(),
     group: z.string().nullable().optional(),
@@ -508,7 +549,15 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
         operations: z.array(galleryOperationSchema).optional(),
       },
     },
-    async (args): Promise<ToolResult> => {
+    async (raw): Promise<ToolResult> => {
+      const args = { ...raw,
+        images: raw.images?.map(image => ({ ...image, transfer_id: inputTransferId(image)! })),
+        operations: raw.operations?.map(op => ({ ...op, transfer_id: inputTransferId(op) })),
+      };
+      return withUploads([
+      ...(args.action === 'create' ? (args.images ?? []).map(image => ({ id: image.transfer_id, operation: 'agora.gallery.create_image', context: { project: normalizeName(args.project), gallery: normalizeName(args.name), name: normalizeName(image.name) } })) : []),
+      ...(args.action === 'update' ? (args.operations ?? []).filter(op => op.op === 'add' && op.transfer_id && op.name).map(op => ({ id: op.transfer_id!, operation: 'agora.gallery.add_image', context: { project: normalizeName(args.project), gallery: normalizeName(args.name), name: normalizeName(op.name!) } })) : []),
+    ], async () => {
       const names = resolveNames(args.project, args.name);
       if ('content' in names) return names;
 
@@ -564,11 +613,13 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
               metadata: galleryMetadata,
               ttlDays: ttl,
               images: candidates,
+              transferSignal,
+              transferAdmission,
             },
             identity,
           );
           for (const handle of result.consumedHandles) {
-            await staging.consume(handle).catch(() => undefined);
+            await consumeUpload(handle).catch(() => undefined);
           }
           return ok({
             gallery: await withGalleryUrls(result.gallery, config.base_url, store),
@@ -590,16 +641,17 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
       }
       try {
         const result = await store.updateGallery(
-          { project: names.project, name: names.name, operations },
+          { project: names.project, name: names.name, operations, transferSignal, transferAdmission },
           identity,
         );
         for (const handle of result.consumedHandles) {
-          await staging.consume(handle).catch(() => undefined);
+          await consumeUpload(handle).catch(() => undefined);
         }
         return ok({ gallery: await withGalleryUrls(result.gallery, config.base_url, store) });
       } catch (error) {
         return fromGalleryError(error);
       }
+    });
     },
   );
 
@@ -682,7 +734,7 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
   function resolveGalleryImage(
     raw: {
       name: string;
-      upload_handle: string;
+      transfer_id: string;
       caption?: string | null;
       alt?: string | null;
       group?: string | null;
@@ -716,13 +768,13 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
       };
     }
     try {
-      const claimed = staging.resolveForRead(raw.upload_handle);
+      const claimed = resolveUpload(raw.transfer_id);
       return {
         index,
         name,
-        uploadHandle: raw.upload_handle,
+        uploadHandle: raw.transfer_id,
         binPath: claimed.binPath,
-        claimedPath: staging.claimedPath(raw.upload_handle),
+        claimedPath: claimed.claimedPath,
         caption: typeof caption === 'string' ? caption : null,
         alt: typeof alt === 'string' ? alt : null,
         group: typeof group === 'string' ? group : null,
@@ -743,7 +795,7 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
       op: 'add' | 'remove' | 'rename' | 'update_image' | 'update_gallery' | 'set_expiry';
       name?: string;
       new_name?: string;
-      upload_handle?: string;
+      transfer_id?: string;
       caption?: string | null;
       alt?: string | null;
       group?: string | null;
@@ -755,13 +807,13 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
     index: number,
   ): GalleryUpdateOperation | ToolResult {
     if (raw.op === 'add') {
-      if (raw.name === undefined || raw.upload_handle === undefined) {
-        return fail('bad_request', `operation ${index}: add requires name and upload_handle`);
+      if (raw.name === undefined || raw.transfer_id === undefined) {
+        return fail('bad_request', `operation ${index}: add requires name and transfer_id`);
       }
       const resolved = resolveGalleryImage(
         {
           name: raw.name,
-          upload_handle: raw.upload_handle,
+          transfer_id: raw.transfer_id,
           caption: raw.caption,
           alt: raw.alt,
           group: raw.group,
@@ -847,6 +899,7 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
   }
 
   function fromGalleryError(error: unknown, extras?: Record<string, unknown>): ToolResult {
+    if (error instanceof TransferAdmissionError) throw error;
     if (error instanceof GalleryError) return fail(error.code, error.message, extras);
     return fail('internal', error instanceof Error ? error.message : String(error), extras);
   }

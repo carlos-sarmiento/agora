@@ -5,7 +5,7 @@
 
 import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
 import { parse as parseYaml } from 'yaml';
-import { z } from 'zod';
+import { z } from 'zod/v3';
 import { NebartvaSchema } from './nebartva.js';
 import { KaziSchema, readKaziToken } from './kazi.js';
 import { DEFAULT_ALLOWED_EXTENSIONS } from './names.js';

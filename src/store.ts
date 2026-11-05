@@ -1,3 +1,4 @@
+import { withTransferAdmission } from './transfer-admission.js';
 import { createHash } from 'node:crypto';
 import { filterAdditionalProjects, organizationSchema, type Organization, type Location } from './organization.js';
 // Artifact store: in-memory index over sidecars, publish / remove /
@@ -108,6 +109,8 @@ export interface GalleryImageFailure {
 }
 
 export interface CreateGalleryInput {
+  transferSignal?: AbortSignal;
+  transferAdmission?: () => void;
   project: string;
   name: string;
   title: string;
@@ -144,6 +147,8 @@ export type GalleryUpdateOperation =
   | { op: 'set_expiry'; ttlDays: number };
 
 export interface UpdateGalleryInput {
+  transferSignal?: AbortSignal;
+  transferAdmission?: () => void;
   project: string;
   name: string;
   operations: GalleryUpdateOperation[];
@@ -200,6 +205,8 @@ export type ContentSource =
   | { bundleStaged: { binPath: string; claimedPath: string } };
 
 export type PublishInput = {
+  transferSignal?: AbortSignal;
+  transferAdmission?: () => void;
   project: string;
   name: string;
   /** Required 1–500 chars on create; optional on overwrite (§3a). */
@@ -434,6 +441,11 @@ export class Store {
    * Absolute path to an artifact's backing file (single-file kinds). Bundles
    * are directories and are not passed here.
    */
+  /** Keep a bounded transfer producer consistent with concurrent repo mutations. */
+  withReadSnapshot<T>(reader: () => Promise<T>): Promise<T> {
+    return this.gitops.withMutex(reader);
+  }
+
   artifactAbs(project: string, name: string): string {
     return join(this.repoDir, this.artifactPath(project, name));
   }
@@ -567,7 +579,7 @@ export class Store {
    * here too since it decides sidecar content.
    */
   publish(input: PublishInput, identity: string): Promise<ArtifactMeta> {
-    return this.gitops.withMutex(async () => {
+    return withTransferAdmission(this.gitops, input.transferSignal, async () => {
       const t = this.now();
       const key = this.key(input.project, input.name);
       const existing = this.index.get(key);
@@ -783,7 +795,7 @@ export class Store {
       this.index.set(key, meta);
       this.gitops.schedulePush();
       return meta;
-    });
+    }, input.transferAdmission);
   }
 
   private async prepareGalleryStagedImage(
@@ -818,7 +830,7 @@ export class Store {
   }
 
   async createGallery(input: CreateGalleryInput, identity: string): Promise<CreateGalleryResult> {
-    return this.gitops.withMutex(async () => {
+    return withTransferAdmission(this.gitops, input.transferSignal, async () => {
       const key = this.key(input.project, input.name);
       const t = this.now();
       const existingGallery = this.galleryIndex.get(key);
@@ -985,11 +997,11 @@ export class Store {
         failures,
         consumedHandles: preparedImages.map((prepared) => prepared.input.uploadHandle),
       };
-    });
+    }, input.transferAdmission);
   }
 
   async updateGallery(input: UpdateGalleryInput, identity: string): Promise<UpdateGalleryResult> {
-    return this.gitops.withMutex(async () => {
+    return withTransferAdmission(this.gitops, input.transferSignal, async () => {
       const key = this.key(input.project, input.name);
       const current = this.galleryIndex.get(key);
       if (!current || !this.galleryIsLive(current)) {
@@ -1218,7 +1230,7 @@ export class Store {
         gallery: nextGallery,
         consumedHandles: preparedAdds.map((prepared) => prepared.input.uploadHandle),
       };
-    });
+    }, input.transferAdmission);
   }
 
   async removeGallery(project: string, name: string, identity: string): Promise<void> {
