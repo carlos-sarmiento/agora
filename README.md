@@ -124,6 +124,52 @@ agents:
     token: replace-with-a-long-random-token
 ```
 
+## Nebartva file transfers
+
+Nebartva-enabled deployments use the shared `pw.oripoto/file-transfers`
+extension. The legacy examples below apply to standalone bearer deployments.
+In Nebartva mode `/upload` returns 410; full file bytes move directly over
+attested HTTPS, and MCP exchanges metadata and domain operations.
+
+| Operation                    | Direction | Exact context                |
+| ---------------------------- | --------- | ---------------------------- |
+| `agora.artifact.publish`     | Upload    | `project`, `name`, `kind`    |
+| `agora.gallery.create_image` | Upload    | `project`, `gallery`, `name` |
+| `agora.gallery.add_image`    | Upload    | `project`, `gallery`, `name` |
+| `agora.artifact.download`    | Download  | `project`, `name`            |
+| `agora.gallery.download`     | Download  | `project`, `gallery`         |
+
+Call `files_prepare_upload`, save its descriptor and run `nebartva-http upload
+--metadata transfer.json --file source`. Pass its `transfer_id` to the domain
+tool. For downloads, call `download_artifact`, save `result_transfer`, poll
+`files_transfer_status` while preparing, then run `nebartva-http download`.
+Use canonical unpadded base64url SHA-256 everywhere in the transfer protocol.
+Handles belong to the verified agent session and exact operation context.
+Uncertain publication claims must not be retried automatically.
+
+Deployment requires an exact public HTTPS `base_url` and native signed ingress
+for `/mcp` and `/mcp/transfers/*`. Forward paths, queries, attestation headers and
+bodies unchanged. Transfer routes perform fresh online authorization before
+reading bytes and reject bearer/cookie credentials; a browser login redirect
+must not intercept them. Existing human viewer authentication remains separate.
+The existing `agora.access` grant and configured `nebartva.service_id` audience
+apply to all five operations.
+
+Persist `${data_dir}/file-transfers` and `${data_dir}/domain-transfers` alongside
+the existing data directory. These private directories are owned by the runtime
+UID with mode 0700; staged bytes and metadata are 0600. Only one process may own
+a staging store. File limits come from `max_upload_mb`. The npm lock pins the
+published SDK's registry archive and integrity; it contains no local paths or
+registry credentials.
+
+Production acceptance must exercise local-signing and Ilekun-token clients
+against the deployed HTTPS origin: discover the extension, prepare/upload and
+publish a disposable artifact, download and compare its bytes/hash, reject a
+changed target and another session, then release staging. Cover gallery create
+and add as their distinct operations, and reject mixed credentials and the
+retired `/upload` endpoint. Local fixtures and synthetic authority checks are
+validation; they do not establish production authorization or transfer success.
+
 ## Using it from Claude Code
 
 Add the MCP endpoint to `.mcp.json` (or your Claude Code MCP settings). The
