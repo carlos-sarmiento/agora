@@ -169,11 +169,27 @@ export async function authorize(config: NebartvaConfig, c: Context<AppEnv>, dige
   return (await authorizeVerified(config, c, digest, discovery)).agentId;
 }
 
-export function validateGrant(config: NebartvaConfig, authorization: string | undefined, value: unknown): object {
+/** Require the dedicated Nebartva callback credential (constant time). */
+export function requireCallbackCredential(config: NebartvaConfig, authorization: string | undefined): void {
   const digest = (s: string) => createHash('sha256').update(s).digest();
   if (!timingSafeEqual(digest(authorization ?? ''), digest('Bearer ' + config.validation_token))) {
     throw new AuthorizationError(401, 'Invalid callback credential');
   }
+}
+
+/**
+ * Shape of a Nebartva revocation push; extra fields are tolerated. The
+ * standard sends `revoked_at` as RFC 3339 text; Nebartva releases that predate
+ * it send Unix seconds, so both are accepted.
+ */
+export const RevocationNoticeSchema = z.object({
+  grant_id: z.string().min(1),
+  revoked_at: z.union([z.string().min(1), z.number().int()]),
+  reason: z.string(),
+});
+
+export function validateGrant(config: NebartvaConfig, authorization: string | undefined, value: unknown): object {
+  requireCallbackCredential(config, authorization);
   const request = z.object({
     agent_id: z.string().min(1),
     session_fingerprint: z.string().min(1), type: z.literal('agora.access'),

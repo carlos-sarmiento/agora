@@ -7,11 +7,11 @@ import { registerKnowledgeRoutes } from './routes/knowledge.js';
 // (both bearer-guarded), the P4 web viewer/dashboard routes (routes/web.ts,
 // §5.10), and the P5 special routes + /healthz, which live in web.ts.
 
-import { isMcpDiscovery, authorizeVerified, AuthorizationError, signedDigest, uniqueHeader, validateGrant } from './nebartva.js';
+import { isMcpDiscovery, authorizeVerified, AuthorizationError, requireCallbackCredential, RevocationNoticeSchema, signedDigest, uniqueHeader, validateGrant } from './nebartva.js';
 import { bodyLimit } from 'hono/body-limit';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { Hono } from 'hono';
-import type { MiddlewareHandler } from 'hono';
+import type { Context, MiddlewareHandler } from 'hono';
 import type { HttpBindings } from '@hono/node-server';
 import type { Config } from './config.js';
 import type { GitOps } from './gitops.js';
@@ -98,6 +98,14 @@ export function makeBearerAuth(config: Config): MiddlewareHandler<AppEnv> {
   };
 }
 
+// Standard Nebartva callbacks on the public origin root. /grants/validate is
+// the legacy validation path, kept until Nebartva registrations cut over.
+const LEGACY_VALIDATE_PATH = '/grants/validate';
+const WELL_KNOWN_VALIDATE_PATH = '/.well-known/nebartva/validate';
+const WELL_KNOWN_REVOCATIONS_PATH = '/.well-known/nebartva/revocations';
+/** Exact paths that skip browser and bearer authentication; each handler checks its own credential. */
+const APPLICATION_AUTH_PATHS = ['/mcp', '/upload', LEGACY_VALIDATE_PATH, WELL_KNOWN_VALIDATE_PATH, WELL_KNOWN_REVOCATIONS_PATH];
+
 export function buildApp(deps: ServerDeps): BuiltApp {
   const { config, gitops, store, staging, repoDir, version, now } = deps;
   if (config.nebartva && !deps.transfers) throw new Error('Nebartva-enabled Agora requires the shared file-transfer engine');
@@ -118,7 +126,7 @@ export function buildApp(deps: ServerDeps): BuiltApp {
       }
     }
 
-    if (['/mcp','/upload','/grants/validate'].includes(c.req.path) || c.req.path.startsWith('/mcp/transfers/')) return next();
+    if (APPLICATION_AUTH_PATHS.includes(c.req.path) || c.req.path.startsWith('/mcp/transfers/')) return next();
     if (c.req.path === '/healthz' && config.browser_auth) return c.json({status:'ok'});
     if (c.req.header('authorization')) {
       const rejected = await bearerAuth(c, next);
@@ -144,14 +152,33 @@ export function buildApp(deps: ServerDeps): BuiltApp {
     }
     if (config.browser_auth) c.header('Cache-Control','private, no-store');
   });
-  app.post('/grants/validate', bodyLimit({ maxSize: 65536 }), async (c) => {
+  const validateCallback = async (c: Context<AppEnv>) => {
     if (!config.nebartva) return c.json({ valid: false }, 404);
     try { return c.json(validateGrant(config.nebartva, uniqueHeader(c, 'authorization'), await c.req.json())); }
     catch (error) {
       if (error instanceof AuthorizationError) return c.json({ error: error.message }, error.status);
       return c.json({ valid: false }, 400);
     }
+  };
+  app.post(LEGACY_VALIDATE_PATH, bodyLimit({ maxSize: 65536 }), validateCallback);
+  app.post(WELL_KNOWN_VALIDATE_PATH, bodyLimit({ maxSize: 65536 }), validateCallback);
+  // Agora checks grants online on every request, so a revocation push needs no
+  // local state: authenticate it, check its shape, and acknowledge it.
+  app.post(WELL_KNOWN_REVOCATIONS_PATH, bodyLimit({ maxSize: 16384 }), async (c) => {
+    if (!config.nebartva) return c.json({ error: 'not found' }, 404);
+    try { requireCallbackCredential(config.nebartva, uniqueHeader(c, 'authorization')); }
+    catch (error) {
+      if (error instanceof AuthorizationError) return c.json({ error: error.message }, error.status);
+      throw error;
+    }
+    let notice: unknown;
+    try { notice = await c.req.json(); } catch { return c.json({ error: 'invalid revocation' }, 400); }
+    if (!RevocationNoticeSchema.safeParse(notice).success) return c.json({ error: 'invalid revocation' }, 400);
+    return c.body(null, 204);
   });
+  for (const path of [WELL_KNOWN_VALIDATE_PATH, WELL_KNOWN_REVOCATIONS_PATH]) {
+    app.all(path, (c) => c.json({ error: 'method not allowed' }, 405, { Allow: 'POST' }));
+  }
   const sweeper = new Sweeper({ store, staging, now });
 
   const mcpDeps: McpDeps = { config, store, staging, repoDir, now, knowledge };

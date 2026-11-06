@@ -12,9 +12,18 @@ credentials retain their existing authentication path; remove obsolete tokens
 from configuration when migrating their owners to Nebartva. A signed request
 that fails authorization never falls back to bearer authentication.
 
-The POST `/grants/validate` callback requires the dedicated callback credential.
-It accepts only agent-scoped standing grants for `agora.access`,
-with payload `{"resource":"agora"}`.
+The POST `/.well-known/nebartva/validate` callback requires the dedicated
+callback credential. It accepts only agent-scoped standing grants for
+`agora.access`, with payload `{"resource":"agora"}`. The legacy POST
+`/grants/validate` path serves the same callback until Nebartva registrations
+move to the well-known path.
+
+The POST `/.well-known/nebartva/revocations` callback accepts Nebartva's
+revocation push (`grant_id`, `revoked_at` as RFC 3339 text or Unix seconds,
+`reason`, at most 16 KiB) with the same callback credential and answers
+`204 No Content`. Agora keeps no local grant state, so the push needs no
+further action. A missing or wrong credential receives 401, malformed JSON
+receives 400, and other methods receive 405.
 Use one standing grant across sessions and channels. Revocation is checked on
 subsequent requests; authority outages fail closed.
 

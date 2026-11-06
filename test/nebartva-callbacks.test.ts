@@ -1,0 +1,81 @@
+// Route-level validation of the Nebartva callbacks on a full Agora app with
+// OIDC browser protection enabled. No proxy identity is presented, so
+// any path not exempted from browser authentication would answer 401.
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { AgoraTransfers } from '../src/file-transfers.js';
+import { Staging } from '../src/staging.js';
+import { DEFAULT_ALLOWED_EXTENSIONS } from '../src/names.js';
+import type { Config } from '../src/config.js';
+import { buildApp } from '../src/server.js';
+import { makeHarness, type Harness } from './harness.js';
+
+const VALIDATION = 'Bearer ' + 'v'.repeat(32);
+const grant = { agent_id: 'writer', session_fingerprint: 'session', type: 'agora.access', payload: { resource: 'agora' }, requested: { scope: 'agent', standing: true } };
+const revocation = { grant_id: 'grant-1', revoked_at: '2026-11-05T12:00:00Z', reason: 'revoked by owner' };
+
+let h: Harness;
+let transfers: AgoraTransfers;
+let app: ReturnType<typeof buildApp>['app'];
+beforeEach(async () => {
+  h = await makeHarness({ remote: 'none' });
+  const config = { port: 8700, content_expiration_enabled: false, git: { remote: '', branch: 'master', ssh_key_path: '' }, data_dir: h.root, base_url: 'https://agora.fixture.test', max_upload_mb: 4,
+    max_ttl_days: 30, default_ttl_days: 7, staging_claim_minutes: 30,
+    allowed_extensions: [...DEFAULT_ALLOWED_EXTENSIONS], agents: [{ name: 'codex', token: 'codex-token-12345678' }],
+    browser_auth: { trusted_proxy_ips: ['127.0.0.1'] },
+    nebartva: { authority_url: 'https://authority.fixture.test', service_id: 'agora', service_token: 's'.repeat(32), validation_token: 'v'.repeat(32), timeout_seconds: 5 },
+  } as Config;
+  transfers = await AgoraTransfers.create(config);
+  ({ app } = buildApp({ config, store: h.store, gitops: h.gitops, staging: new Staging({ stagingDir: `${h.root}/legacy`, claimMinutes: 30, now: Date.now }), repoDir: h.repoDir, now: Date.now, version: '2026.11.5', transfers }));
+});
+afterEach(async () => { await transfers.engine.close(); await h.cleanup(); });
+
+const post = (path: string, body: unknown, authorization?: string) => app.request(path, {
+  method: 'POST', body: typeof body === 'string' ? body : JSON.stringify(body),
+  headers: { 'content-type': 'application/json', ...(authorization ? { authorization } : {}) },
+});
+
+describe.each(['/grants/validate', '/.well-known/nebartva/validate'])('validation callback at %s', (path) => {
+  it('validates grants with the callback credential, outside browser authentication', async () => {
+    const response = await post(path, grant, VALIDATION);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ valid: true, canonical_type: 'agora.access' });
+    expect(await (await post(path, { ...grant, requested: { scope: 'session', standing: true } }, VALIDATION)).json()).toEqual({ valid: false });
+  });
+  it.each([undefined, 'Bearer ' + 'w'.repeat(32), 'Bearer codex-token-12345678'])('rejects credential %s', async (authorization) => {
+    expect((await post(path, grant, authorization)).status).toBe(401);
+  });
+});
+
+describe('revocation callback', () => {
+  const path = '/.well-known/nebartva/revocations';
+  it('acknowledges a well-formed revocation with the callback credential', async () => {
+    const response = await post(path, revocation, VALIDATION);
+    expect(response.status).toBe(204);
+    expect(await response.text()).toBe('');
+    // Nebartva releases before the standard send Unix seconds.
+    expect((await post(path, { ...revocation, revoked_at: 1793966400 }, VALIDATION)).status).toBe(204);
+  });
+  it.each([undefined, 'Bearer ' + 'w'.repeat(32), 'Bearer codex-token-12345678'])('rejects credential %s', async (authorization) => {
+    expect((await post(path, revocation, authorization)).status).toBe(401);
+  });
+  it.each(['{not json', '[]', JSON.stringify({ grant_id: 'grant-1' }), JSON.stringify({ ...revocation, grant_id: 7 }), JSON.stringify({ ...revocation, revoked_at: true })])('rejects malformed body %s', async (body) => {
+    expect((await post(path, body, VALIDATION)).status).toBe(400);
+  });
+  it('caps the body at 16 KiB', async () => {
+    expect((await post(path, { ...revocation, reason: 'x'.repeat(16384) }, VALIDATION)).status).toBe(413);
+  });
+});
+
+it.each(['/.well-known/nebartva/validate', '/.well-known/nebartva/revocations'])('allows only POST at %s', async (path) => {
+  for (const method of ['GET', 'PUT', 'DELETE']) {
+    const response = await app.request(path, { method, headers: { authorization: VALIDATION } });
+    expect(response.status).toBe(405);
+    expect(response.headers.get('allow')).toBe('POST');
+  }
+});
+
+it('exempts only the exact callback paths from browser authentication', async () => {
+  for (const path of ['/.well-known/nebartva', '/.well-known/nebartva/other', '/.well-known/nebartva/validate/', '/.well-known/']) {
+    expect((await app.request(path, { method: 'POST', headers: { authorization: VALIDATION }, body: '{}' })).status).toBe(401);
+  }
+});
