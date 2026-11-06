@@ -178,15 +178,11 @@ export function requireCallbackCredential(config: NebartvaConfig, authorization:
 }
 
 /**
- * Shape of a Nebartva revocation push; extra fields are tolerated. The
- * standard sends `revoked_at` as RFC 3339 text; Nebartva releases that predate
- * it send Unix seconds, so both are accepted.
+ * A Nebartva revocation push needs only a non-empty `grant_id`. `revoked_at`
+ * (Unix seconds as Nebartva sends it, RFC 3339 text, or null), `reason`, and
+ * unknown fields are optional and ignored, because no local state uses them.
  */
-export const RevocationNoticeSchema = z.object({
-  grant_id: z.string().min(1),
-  revoked_at: z.union([z.string().min(1), z.number().int()]),
-  reason: z.string(),
-});
+export const RevocationNoticeSchema = z.object({ grant_id: z.string().min(1) });
 
 export function validateGrant(config: NebartvaConfig, authorization: string | undefined, value: unknown): object {
   requireCallbackCredential(config, authorization);

@@ -52,13 +52,15 @@ describe('revocation callback', () => {
     const response = await post(path, revocation, VALIDATION);
     expect(response.status).toBe(204);
     expect(await response.text()).toBe('');
-    // Nebartva releases before the standard send Unix seconds.
+    // Nebartva sends revoked_at as Unix seconds; it and reason are optional.
     expect((await post(path, { ...revocation, revoked_at: 1793966400 }, VALIDATION)).status).toBe(204);
+    expect((await post(path, { grant_id: 'grant-1', revoked_at: null, reason: null, extra: true }, VALIDATION)).status).toBe(204);
+    expect((await post(path, { grant_id: 'grant-1' }, VALIDATION)).status).toBe(204);
   });
   it.each([undefined, 'Bearer ' + 'w'.repeat(32), 'Bearer codex-token-12345678'])('rejects credential %s', async (authorization) => {
     expect((await post(path, revocation, authorization)).status).toBe(401);
   });
-  it.each(['{not json', '[]', JSON.stringify({ grant_id: 'grant-1' }), JSON.stringify({ ...revocation, grant_id: 7 }), JSON.stringify({ ...revocation, revoked_at: true })])('rejects malformed body %s', async (body) => {
+  it.each(['{not json', '[]', '"grant-1"', 'null', JSON.stringify({ revoked_at: 1793966400 }), JSON.stringify({ ...revocation, grant_id: '' }), JSON.stringify({ ...revocation, grant_id: 7 })])('rejects malformed body %s', async (body) => {
     expect((await post(path, body, VALIDATION)).status).toBe(400);
   });
   it('caps the body at 16 KiB', async () => {
