@@ -23,6 +23,7 @@ import { registerUploadRoute } from './routes/upload.js';
 import { registerWebRoutes } from './routes/web.js';
 import { notFoundPage } from './templates/notfound.js';
 import { buildMcpServer, type McpDeps } from './mcp-tools.js';
+import { openApiDocument } from './openapi.js';
 
 export type AppEnv = { Bindings: HttpBindings; Variables: { identity: string; verified?: VerifiedAccess; human?: boolean; rawArtifact?: boolean; staticOrigin?: boolean; uploadDigest?: string } };
 
@@ -101,8 +102,10 @@ export function makeBearerAuth(config: Config): MiddlewareHandler<AppEnv> {
 // Standard Nebartva callbacks on the public origin root.
 const WELL_KNOWN_VALIDATE_PATH = '/.well-known/nebartva/validate';
 const WELL_KNOWN_REVOCATIONS_PATH = '/.well-known/nebartva/revocations';
+/** The public OpenAPI document; it needs no credential at all. */
+export const OPENAPI_PATH = '/.well-known/openapi.json';
 /** Exact paths that skip browser and bearer authentication; each handler checks its own credential. */
-const APPLICATION_AUTH_PATHS = ['/mcp', '/upload', WELL_KNOWN_VALIDATE_PATH, WELL_KNOWN_REVOCATIONS_PATH];
+const APPLICATION_AUTH_PATHS = ['/mcp', '/upload', WELL_KNOWN_VALIDATE_PATH, WELL_KNOWN_REVOCATIONS_PATH, OPENAPI_PATH];
 
 export function buildApp(deps: ServerDeps): BuiltApp {
   const { config, gitops, store, staging, repoDir, version, now } = deps;
@@ -176,6 +179,9 @@ export function buildApp(deps: ServerDeps): BuiltApp {
   for (const path of [WELL_KNOWN_VALIDATE_PATH, WELL_KNOWN_REVOCATIONS_PATH]) {
     app.all(path, (c) => c.json({ error: 'method not allowed' }, 405, { Allow: 'POST' }));
   }
+  // Registered before the web routes so /:project/:name cannot claim it.
+  app.get(OPENAPI_PATH, (c) => c.json(openApiDocument, 200, { 'Cache-Control': 'public, max-age=300' }));
+  app.all(OPENAPI_PATH, (c) => c.json({ error: 'method not allowed' }, 405, { Allow: 'GET, HEAD' }));
   const sweeper = new Sweeper({ store, staging, now });
 
   const mcpDeps: McpDeps = { config, store, staging, repoDir, now, knowledge };

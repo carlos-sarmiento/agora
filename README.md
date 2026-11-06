@@ -420,6 +420,12 @@ WebP, and SVG are supported; SVG is conservatively sanitized before storage.
 `GET /healthz` (no auth) returns JSON: `status`, `artifacts` (live count),
 `unpushed_commits`, `push_enabled`, `staging_files`, `last_sweep_at`.
 
+## OpenAPI document
+
+`GET /.well-known/openapi.json` (no auth) returns the OpenAPI 3.1 document for
+every HTTP route (`src/openapi.ts`). `test/openapi.test.ts` fails when a
+registered route is missing from it.
+
 ## Development
 
 ```bash
@@ -493,7 +499,8 @@ validated by Agora and do not acquire browser write privileges.
 
 The OIDC provider protects viewing, downloads, and the library. The proxy routes exact
 `/mcp`, `/upload`, `/.well-known/nebartva/validate`, and
-`/.well-known/nebartva/revocations` paths to application authentication.
+`/.well-known/nebartva/revocations` paths to application authentication, and
+leaves exact `/.well-known/openapi.json` public.
 Bearer artifact requests bypass interactive login but still require valid
 application credentials. With human protection enabled, `/healthz` returns
 only readiness status. Rich HTML artifacts cannot inherit the library's
