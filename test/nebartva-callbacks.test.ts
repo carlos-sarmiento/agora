@@ -34,7 +34,7 @@ const post = (path: string, body: unknown, authorization?: string) => app.reques
   headers: { 'content-type': 'application/json', ...(authorization ? { authorization } : {}) },
 });
 
-describe.each(['/grants/validate', '/.well-known/nebartva/validate'])('validation callback at %s', (path) => {
+describe.each(['/.well-known/nebartva/validate'])('validation callback at %s', (path) => {
   it('validates grants with the callback credential, outside browser authentication', async () => {
     const response = await post(path, grant, VALIDATION);
     expect(response.status).toBe(200);
@@ -80,4 +80,12 @@ it('exempts only the exact callback paths from browser authentication', async ()
   for (const path of ['/.well-known/nebartva', '/.well-known/nebartva/other', '/.well-known/nebartva/validate/', '/.well-known/']) {
     expect((await app.request(path, { method: 'POST', headers: { authorization: VALIDATION }, body: '{}' })).status).toBe(401);
   }
+});
+
+it('no longer serves the retired /grants/validate callback', async () => {
+  // Browser authentication now covers the path, so the callback credential
+  // alone cannot reach the validation handler.
+  const response = await post('/grants/validate', grant, VALIDATION);
+  expect(response.status).toBe(401);
+  expect(await response.text()).not.toContain('"valid"');
 });

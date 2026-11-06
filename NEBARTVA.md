@@ -14,9 +14,7 @@ that fails authorization never falls back to bearer authentication.
 
 The POST `/.well-known/nebartva/validate` callback requires the dedicated
 callback credential. It accepts only agent-scoped standing grants for
-`agora.access`, with payload `{"resource":"agora"}`. The legacy POST
-`/grants/validate` path serves the same callback until Nebartva registrations
-move to the well-known path.
+`agora.access`, with payload `{"resource":"agora"}`.
 
 The POST `/.well-known/nebartva/revocations` callback accepts Nebartva's
 revocation push (at most 16 KiB) with the same callback credential and answers

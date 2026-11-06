@@ -492,7 +492,7 @@ Browser writes additionally require a matching Origin. Bearer requests are
 validated by Agora and do not acquire browser write privileges.
 
 The OIDC provider protects viewing, downloads, and the library. The proxy routes exact
-`/mcp`, `/upload`, `/grants/validate`, `/.well-known/nebartva/validate`, and
+`/mcp`, `/upload`, `/.well-known/nebartva/validate`, and
 `/.well-known/nebartva/revocations` paths to application authentication.
 Bearer artifact requests bypass interactive login but still require valid
 application credentials. With human protection enabled, `/healthz` returns

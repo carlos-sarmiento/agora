@@ -98,13 +98,11 @@ export function makeBearerAuth(config: Config): MiddlewareHandler<AppEnv> {
   };
 }
 
-// Standard Nebartva callbacks on the public origin root. /grants/validate is
-// the legacy validation path, kept until Nebartva registrations cut over.
-const LEGACY_VALIDATE_PATH = '/grants/validate';
+// Standard Nebartva callbacks on the public origin root.
 const WELL_KNOWN_VALIDATE_PATH = '/.well-known/nebartva/validate';
 const WELL_KNOWN_REVOCATIONS_PATH = '/.well-known/nebartva/revocations';
 /** Exact paths that skip browser and bearer authentication; each handler checks its own credential. */
-const APPLICATION_AUTH_PATHS = ['/mcp', '/upload', LEGACY_VALIDATE_PATH, WELL_KNOWN_VALIDATE_PATH, WELL_KNOWN_REVOCATIONS_PATH];
+const APPLICATION_AUTH_PATHS = ['/mcp', '/upload', WELL_KNOWN_VALIDATE_PATH, WELL_KNOWN_REVOCATIONS_PATH];
 
 export function buildApp(deps: ServerDeps): BuiltApp {
   const { config, gitops, store, staging, repoDir, version, now } = deps;
@@ -160,7 +158,6 @@ export function buildApp(deps: ServerDeps): BuiltApp {
       return c.json({ valid: false }, 400);
     }
   };
-  app.post(LEGACY_VALIDATE_PATH, bodyLimit({ maxSize: 65536 }), validateCallback);
   app.post(WELL_KNOWN_VALIDATE_PATH, bodyLimit({ maxSize: 65536 }), validateCallback);
   // Agora checks grants online on every request, so a revocation push needs no
   // local state: authenticate it, check its shape, and acknowledge it.
