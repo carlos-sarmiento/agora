@@ -15,7 +15,7 @@ UPLOAD="$BASE/upload"
 WORK="$(mktemp -d)"
 CONFIG="$WORK/config.yaml"
 cat >"$CONFIG" <<YAML
-base_url: $BASE
+public_origin: $BASE
 port: 8713
 data_dir: $WORK
 default_ttl_days: 7

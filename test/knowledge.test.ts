@@ -21,7 +21,7 @@ let h: Harness, k: Knowledge, config: Config;
 beforeEach(async () => {
   h = await makeHarness({ remote: 'none' });
   config = {
-    base_url: 'http://localhost:8700',
+    public_origin: 'http://localhost:8700',
     port: 8700,
     data_dir: h.root,
     content_expiration_enabled: false,
@@ -350,7 +350,7 @@ it('requires trusted OIDC identity and same-origin writes while retaining bearer
   });
   await new Promise<void>((r) => server.on('listening', r));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  config.base_url = base;
+  config.public_origin = base;
   try {
     await publish('test.md', 'Hello');
     await writeRenderCache(h.cacheDir, 'home', 'test.md', { bodyHtml: '<p>Hello</p>', toc: null });

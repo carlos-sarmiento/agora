@@ -1,5 +1,5 @@
 # /data/config/agora.yaml — config.example.yaml ships these defaults
-base_url: http://localhost:8700     # REQUIRED; validator strips trailing slash
+public_origin: http://localhost:8700  # REQUIRED; scheme and host only, no path
 # Optional dedicated static-site hostname. Route it to this same backend,
 # preserve Host, and enforce OIDC login independently on BOTH hostnames.
 # Prefer host-only cookies; domain-wide SSO cookies must be HttpOnly and Secure.

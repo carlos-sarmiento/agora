@@ -129,7 +129,7 @@ export class Knowledge {
           updated_at: m.updated_at,
           kind: m.kind,
           additional_projects: filterAdditionalProjects(m.additional_projects, known).projects,
-          url: `${this.config.base_url}/${m.project}/${m.name}`,
+          url: `${this.config.public_origin}/${m.project}/${m.name}`,
         })),
       ...this.store.listGalleries().map((m) => ({
         id: `${m.project}/gallery/${m.name}`,
@@ -140,7 +140,7 @@ export class Knowledge {
         updated_at: m.updated_at,
         kind: 'gallery',
         additional_projects: filterAdditionalProjects(m.additional_projects, known).projects,
-        url: `${this.config.base_url}/${m.project}/gallery/${m.name}`,
+        url: `${this.config.public_origin}/${m.project}/gallery/${m.name}`,
       })),
     ].map((e) => {
       const entry = { ...e, ...org.locations[e.id] };

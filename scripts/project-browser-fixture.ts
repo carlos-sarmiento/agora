@@ -28,7 +28,7 @@ await store.organize((org) => {
   org.locations['garden/season-plan.md'] = {project:'garden',folder:'plans',name:'season-plan.md'};
 },'preview');
 await store.setProjects('home/linked-reference.md',['garden'],'preview');
-const config = {base_url:'https://agora-project-preview.example.com',port:8793,data_dir:h.root,content_expiration_enabled:false,default_ttl_days:7,max_ttl_days:30,staging_claim_minutes:30,max_upload_mb:32,allowed_extensions:[...DEFAULT_ALLOWED_EXTENSIONS],git:{remote:'',branch:'master',ssh_key_path:''},agents:[{name:'preview',token:'synthetic-browser-token'}],kazi:{base_url:url,web_url:'https://kazi.example.test',token_file:token,refresh_seconds:300,timeout_ms:3000}};
+const config = {public_origin:'https://agora-project-preview.example.com',port:8793,data_dir:h.root,content_expiration_enabled:false,default_ttl_days:7,max_ttl_days:30,staging_claim_minutes:30,max_upload_mb:32,allowed_extensions:[...DEFAULT_ALLOWED_EXTENSIONS],git:{remote:'',branch:'master',ssh_key_path:''},agents:[{name:'preview',token:'synthetic-browser-token'}],kazi:{base_url:url,web_url:'https://kazi.example.test',token_file:token,refresh_seconds:300,timeout_ms:3000}};
 const built = buildApp({config,store,gitops:h.gitops,staging:new Staging({stagingDir:join(h.root,'staging'),claimMinutes:30}),repoDir:h.repoDir,version:'preview',now:Date.now});
 await built.knowledge.kazi.ensureFresh();
 const server = serve({hostname:'127.0.0.1',port:8793,fetch:(request) => {

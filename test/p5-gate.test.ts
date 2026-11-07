@@ -72,7 +72,7 @@ async function boot(opts: { omitContentExpirationSetting?: boolean } = {}): Prom
   await writeFile(
     configPath,
     [
-      'base_url: http://localhost:8700',
+      'public_origin: http://localhost:8700',
       `data_dir: ${root}`,
       ...(opts.omitContentExpirationSetting ? [] : ['content_expiration_enabled: true']),
       'git:',

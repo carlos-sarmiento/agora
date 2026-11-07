@@ -288,7 +288,7 @@ export function registerKnowledgeTools(
         );
         return {
           id: `${meta.project}/${meta.name}`,
-          url: `${k.config.base_url}/${meta.project}/${meta.name}`,
+          url: `${k.config.public_origin}/${meta.project}/${meta.name}`,
           revision: k.store.revision(meta, Buffer.from(args.markdown)),
         };
       }),

@@ -83,7 +83,7 @@ function fail(code: ErrorCode, message: string, extras?: Record<string, unknown>
   };
 }
 
-/** metadata plus its `url`, derived from config.base_url + scheme. */
+/** metadata plus its `url`, derived from config.public_origin + scheme. */
 async function withUrl(meta: ArtifactMeta, baseUrl: string, store: Store, known?: ReadonlySet<string>) {
   return { ...await store.responseMetadata(meta, known), ...(meta.kind === 'static_site' ? { base_path: `/${meta.project}/${meta.name}/` } : {}), url: `${baseUrl}/${meta.project}/${meta.name}` };
 }
@@ -389,13 +389,13 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
     try {
       const meta = await store.publish(input, identity);
       return ok({
-        url: `${config.base_url}/${meta.project}/${meta.name}`,
+        url: `${config.public_origin}/${meta.project}/${meta.name}`,
         project: meta.project,
         name: meta.name,
         kind: meta.kind,
         ...(meta.kind === 'static_site' ? {
           base_path: `/${meta.project}/${meta.name}/`,
-          site_url: `${config.static_base_url ?? config.base_url}/${meta.project}/${meta.name}/`,
+          site_url: `${config.static_base_url ?? config.public_origin}/${meta.project}/${meta.name}/`,
         } : {}),
         size_bytes: meta.size_bytes,
         expires_at: meta.expires_at,
@@ -432,7 +432,7 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
       if ('content' in names) return names;
       const meta = store.get(names.project, names.name);
       if (!meta) return fail('not_found', `${names.project}/${names.name} not found`);
-      const view = await withUrl(meta, config.base_url, store);
+      const view = await withUrl(meta, config.public_origin, store);
       return ok({ ...view,
         ...(deps.knowledge ? await deps.knowledge.projectMetadata(meta.project + '/' + meta.name) : {
           main_project: meta.project,
@@ -457,7 +457,7 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
       if (projectFilter !== undefined) list = list.filter((m) => m.project === projectFilter);
       if (args.agent !== undefined) list = list.filter((m) => m.agent === args.agent);
       const known = store.projectNames(await store.organization());
-      return ok({ artifacts: await Promise.all(list.map((m) => withUrl(m, config.base_url, store, known))) });
+      return ok({ artifacts: await Promise.all(list.map((m) => withUrl(m, config.public_origin, store, known))) });
     },
   );
 
@@ -622,7 +622,7 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
             await consumeUpload(handle).catch(() => undefined);
           }
           return ok({
-            gallery: await withGalleryUrls(result.gallery, config.base_url, store),
+            gallery: await withGalleryUrls(result.gallery, config.public_origin, store),
             image_errors: [...inputFailures, ...result.failures],
           });
         } catch (error) {
@@ -647,7 +647,7 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
         for (const handle of result.consumedHandles) {
           await consumeUpload(handle).catch(() => undefined);
         }
-        return ok({ gallery: await withGalleryUrls(result.gallery, config.base_url, store) });
+        return ok({ gallery: await withGalleryUrls(result.gallery, config.public_origin, store) });
       } catch (error) {
         return fromGalleryError(error);
       }
@@ -667,7 +667,7 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
       if ('content' in names) return names;
       const gallery = store.getGallery(names.project, names.name);
       if (!gallery) return fail('not_found', `${names.project}/${names.name} gallery not found`);
-      return ok(await withGalleryUrls(gallery, config.base_url, store));
+      return ok(await withGalleryUrls(gallery, config.public_origin, store));
     },
   );
 
@@ -689,7 +689,7 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
       }
       const known = store.projectNames(await store.organization());
       return ok({
-        galleries: await Promise.all(galleries.map((gallery) => withGalleryUrls(gallery, config.base_url, store, known))),
+        galleries: await Promise.all(galleries.map((gallery) => withGalleryUrls(gallery, config.public_origin, store, known))),
       });
     },
   );

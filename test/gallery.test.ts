@@ -45,7 +45,7 @@ async function boot(): Promise<Ctx> {
   await writeFile(
     configPath,
     [
-      'base_url: http://localhost:8700',
+      'public_origin: http://localhost:8700',
       `data_dir: ${root}`,
       'content_expiration_enabled: true',
       'git:',

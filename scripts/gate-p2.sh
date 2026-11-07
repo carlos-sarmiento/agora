@@ -29,7 +29,7 @@ trap cleanup EXIT
 if [ "${GATE_EXTERNAL:-0}" != "1" ]; then
   CONFIG="$WORK/config.yaml"
   cat >"$CONFIG" <<YAML
-base_url: $BASE
+public_origin: $BASE
 port: 8711
 data_dir: $WORK
 default_ttl_days: 7

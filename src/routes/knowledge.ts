@@ -106,7 +106,7 @@ export function registerKnowledgeRoutes(app: Hono<AppEnv>, k: Knowledge) {
   app.post('/api/organization', bodyLimit({ maxSize: 16384 }), async (c) => {
     if (
       !c.get('human') ||
-      c.req.header('origin') !== new URL(k.config.base_url).origin
+      c.req.header('origin') !== new URL(k.config.public_origin).origin
     )
       return c.json({ error: 'forbidden' }, 403);
     try {

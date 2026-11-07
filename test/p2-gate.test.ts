@@ -41,7 +41,7 @@ async function boot(opts: { claimMinutes?: number } = {}): Promise<Ctx> {
   await writeFile(
     configPath,
     [
-      'base_url: http://localhost:8700',
+      'public_origin: http://localhost:8700',
       `data_dir: ${root}`,
       'max_upload_mb: 100',
       `staging_claim_minutes: ${opts.claimMinutes ?? 30}`,

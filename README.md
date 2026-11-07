@@ -84,7 +84,7 @@ npm run build
 mkdir -p data/config
 cp config.example.yaml data/config/agora.yaml
 chmod 600 data/config/agora.yaml
-# Edit base_url and agent credentials before starting.
+# Edit public_origin and agent credentials before starting.
 AGORA_CONFIG=./data/config/agora.yaml npm start
 # or, for development with reload:
 AGORA_CONFIG=./data/config/agora.yaml npm run dev
@@ -98,7 +98,7 @@ validated with zod at boot; an invalid config prints `config error: {path}:
 
 | Key                          | Required | Default                   | Meaning                                                                 |
 | ---------------------------- | -------- | ------------------------- | ----------------------------------------------------------------------- |
-| `base_url`                   | yes      | —                         | Public base URL; a trailing slash is stripped. Forms every artifact URL |
+| `public_origin`              | yes      | —                         | Own public origin (scheme and host, no path). Forms every artifact URL  |
 | `port`                       | no       | `8700`                    | Listen port                                                             |
 | `data_dir`                   | no       | `/data`                   | Root for `artifacts/` (repo), `cache/`, `staging/`                      |
 | `content_expiration_enabled` | no       | `false`                   | Opt in to TTL enforcement and automatic deletion of published content   |
@@ -118,7 +118,7 @@ svg mp4 webm mp3 wav pdf zip ico woff woff2`.
 Minimal config:
 
 ```yaml
-base_url: http://localhost:8700
+public_origin: http://localhost:8700
 agents:
   - name: example-agent
     token: replace-with-a-long-random-token
@@ -147,7 +147,7 @@ Use canonical unpadded base64url SHA-256 everywhere in the transfer protocol.
 Handles belong to the verified agent session and exact operation context.
 Uncertain publication claims must not be retried automatically.
 
-Deployment requires an exact public HTTPS `base_url` and native signed ingress
+Deployment requires an exact public HTTPS `public_origin` and native signed ingress
 for `/mcp` and `/mcp/transfers/*`. Forward paths, queries, attestation headers and
 bodies unchanged. Transfer routes perform fresh online authorization before
 reading bytes and reject bearer/cookie credentials; a browser login redirect

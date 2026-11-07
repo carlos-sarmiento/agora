@@ -21,7 +21,7 @@ function writeConfig(yaml: string): string {
 }
 
 const HAPPY = `
-base_url: http://localhost:8700
+public_origin: http://localhost:8700
 port: 8700
 data_dir: /data
 content_expiration_enabled: true
@@ -76,7 +76,7 @@ describe('optional Kazi configuration', () => {
 describe('loadConfig happy path', () => {
   it('parses the shipped example defaults', () => {
     const cfg = loadConfig(writeConfig(HAPPY));
-    expect(cfg.base_url).toBe('http://localhost:8700');
+    expect(cfg.public_origin).toBe('http://localhost:8700');
     expect(cfg.port).toBe(8700);
     expect(cfg.data_dir).toBe('/data');
     expect(cfg.content_expiration_enabled).toBe(true);
@@ -96,7 +96,7 @@ describe('loadConfig happy path', () => {
   it('applies defaults when optional keys are omitted', () => {
     const cfg = loadConfig(
       writeConfig(`
-base_url: http://example.test
+public_origin: http://example.test
 agents:
   - name: a
     token: aaaaaaaaaaaaaaaaaaaa
@@ -115,28 +115,35 @@ agents:
     expect(cfg.git.remote).toBe('');
   });
 
-  it('strips a trailing slash from base_url', () => {
+  it('normalises public_origin to its origin', () => {
     const cfg = loadConfig(
       writeConfig(`
-base_url: http://example.test:9000/
+public_origin: http://Example.test:9000/
 agents:
   - name: a
     token: aaaaaaaaaaaaaaaaaaaa
 `),
     );
-    expect(cfg.base_url).toBe('http://example.test:9000');
+    expect(cfg.public_origin).toBe('http://example.test:9000');
   });
 
-  it('strips only one trailing slash worth (leaves inner path)', () => {
-    const cfg = loadConfig(
-      writeConfig(`
-base_url: http://example.test/prefix/
+  it.each(['http://example.test/prefix', 'http://example.test/?q=1', 'http://user@example.test', 'ftp://example.test'])(
+    'rejects public_origin %s that is not a bare HTTP(S) origin', (value) => {
+      expect(() => loadConfig(writeConfig(`
+public_origin: ${value}
 agents:
   - name: a
     token: aaaaaaaaaaaaaaaaaaaa
-`),
-    );
-    expect(cfg.base_url).toBe('http://example.test/prefix');
+`))).toThrow(ConfigError);
+    });
+
+  it('rejects the retired base_url key', () => {
+    expect(() => loadConfig(writeConfig(`
+base_url: http://example.test
+agents:
+  - name: a
+    token: aaaaaaaaaaaaaaaaaaaa
+`))).toThrow(ConfigError);
   });
 });
 
@@ -165,7 +172,7 @@ describe('loadConfig invalid cases (-> ConfigError)', () => {
     }
   });
 
-  it('missing base_url throws ConfigError', () => {
+  it('missing public_origin throws ConfigError', () => {
     expect(() =>
       loadConfig(
         writeConfig(`
@@ -181,7 +188,7 @@ agents:
     expect(() =>
       loadConfig(
         writeConfig(`
-base_url: http://example.test
+public_origin: http://example.test
 agents:
   - name: a
     token: shorttoken
@@ -193,7 +200,7 @@ agents:
   it('token exactly 16 chars is accepted (boundary)', () => {
     const cfg = loadConfig(
       writeConfig(`
-base_url: http://example.test
+public_origin: http://example.test
 agents:
   - name: a
     token: '0123456789abcdef'
@@ -206,7 +213,7 @@ agents:
     expect(() =>
       loadConfig(
         writeConfig(`
-base_url: http://example.test
+public_origin: http://example.test
 allowed_extensions: "md,txt,png"
 agents:
   - name: a
@@ -220,7 +227,7 @@ agents:
     expect(() =>
       loadConfig(
         writeConfig(`
-base_url: http://example.test
+public_origin: http://example.test
 default_ttl_days: 0
 agents:
   - name: a
@@ -234,7 +241,7 @@ agents:
     expect(() =>
       loadConfig(
         writeConfig(`
-base_url: http://example.test
+public_origin: http://example.test
 default_ttl_days: 31
 agents:
   - name: a
@@ -248,7 +255,7 @@ agents:
     expect(() =>
       loadConfig(
         writeConfig(`
-base_url: http://example.test
+public_origin: http://example.test
 max_ttl_days: 31
 agents:
   - name: a
@@ -262,7 +269,7 @@ agents:
     expect(() =>
       loadConfig(
         writeConfig(`
-base_url: http://example.test
+public_origin: http://example.test
 staging_claim_minutes: 0
 agents:
   - name: a
@@ -276,7 +283,7 @@ agents:
     expect(() =>
       loadConfig(
         writeConfig(`
-base_url: http://example.test
+public_origin: http://example.test
 agents: []
 `),
       ),
@@ -287,7 +294,7 @@ agents: []
     expect(() =>
       loadConfig(
         writeConfig(`
-base_url: http://example.test
+public_origin: http://example.test
 allowed_extensions: []
 agents:
   - name: a
@@ -303,7 +310,7 @@ agents:
     try {
       loadConfig(
         writeConfig(`
-base_url: http://example.test
+public_origin: http://example.test
 default_ttl_days: 20
 max_ttl_days: 10
 agents:
@@ -322,7 +329,7 @@ agents:
   it('default_ttl_days == max_ttl_days is accepted (boundary, I2)', () => {
     const cfg = loadConfig(
       writeConfig(`
-base_url: http://example.test
+public_origin: http://example.test
 default_ttl_days: 15
 max_ttl_days: 15
 agents:
@@ -339,7 +346,7 @@ agents:
     try {
       loadConfig(
         writeConfig(`
-base_url: http://example.test
+public_origin: http://example.test
 bogus_key: 1
 agents:
   - name: a
@@ -358,7 +365,7 @@ agents:
     try {
       loadConfig(
         writeConfig(`
-base_url: http://example.test
+public_origin: http://example.test
 git:
   branch: master
   typo_key: x
@@ -379,7 +386,7 @@ agents:
     try {
       loadConfig(
         writeConfig(`
-base_url: http://example.test
+public_origin: http://example.test
 agents:
   - name: a
     token: aaaaaaaaaaaaaaaaaaaa
@@ -398,7 +405,7 @@ agents:
   });
 
   it('malformed YAML throws ConfigError', () => {
-    expect(() => loadConfig(writeConfig('base_url: [unclosed'))).toThrow(ConfigError);
+    expect(() => loadConfig(writeConfig('public_origin: [unclosed'))).toThrow(ConfigError);
   });
 
   it('ConfigError message includes the path and an issue', () => {

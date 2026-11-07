@@ -32,7 +32,7 @@ export async function startBundleFixture(
   await mkdir(repoDir);
   const config: Config = {
     static_base_url: opts.staticServing ? "http://localhost" : undefined,
-    base_url: opts.publicUrl ?? "http://localhost",
+    public_origin: opts.publicUrl ?? "http://localhost",
     port: 8700,
     data_dir: root,
     content_expiration_enabled: false,
@@ -290,7 +290,7 @@ document.fonts.load('16px Fixture').then(f=>{document.getElementById('font').tex
   );
   const outer = proxy.address() as AddressInfo;
   const base = `http://127.0.0.1:${outer.port}`;
-  if (!opts.publicUrl) config.base_url = base;
+  if (!opts.publicUrl) config.public_origin = base;
   const staticBase = `http://localhost:${outer.port}`;
   if (opts.staticServing) config.static_base_url = staticBase;
   return {

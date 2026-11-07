@@ -22,7 +22,7 @@ let http: Server | undefined;
 beforeEach(async () => {
   h = await makeHarness({ remote: 'none' });
   config = {
-    base_url: 'http://localhost:8700', port: 8700, data_dir: h.root,
+    public_origin: 'http://localhost:8700', port: 8700, data_dir: h.root,
     content_expiration_enabled: false, default_ttl_days: 7, max_ttl_days: 30,
     staging_claim_minutes: 30, max_upload_mb: 32,
     allowed_extensions: [...DEFAULT_ALLOWED_EXTENSIONS],

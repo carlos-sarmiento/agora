@@ -25,7 +25,7 @@ const request: TransferRequest = { context: {} as Context<AppEnv>, verified: {
 } };
 beforeEach(async () => {
   h = await makeHarness({ remote: 'none' });
-  config = { port: 8700, content_expiration_enabled: false, git: { remote: '', branch: 'master', ssh_key_path: '' }, data_dir: h.root, base_url: 'https://agora.fixture.test', max_upload_mb: 4,
+  config = { port: 8700, content_expiration_enabled: false, git: { remote: '', branch: 'master', ssh_key_path: '' }, data_dir: h.root, public_origin: 'https://agora.fixture.test', max_upload_mb: 4,
     max_ttl_days: 30, default_ttl_days: 7, staging_claim_minutes: 30,
     allowed_extensions: [...DEFAULT_ALLOWED_EXTENSIONS], agents: [],
     nebartva: { authority_url: 'https://authority.fixture.test', service_id: 'agora', service_token: 's'.repeat(32), validation_token: 'v'.repeat(32), timeout_seconds: 5 },
@@ -144,7 +144,7 @@ it('fails closed when Nebartva is configured without the engine and retires only
 it('preserves a trusted textual HTTPS origin, including host casing and explicit default port', async () => {
   const directory = `${h.root}/alternate`;
   await mkdir(directory, { mode: 0o700 });
-  const service = await AgoraTransfers.create({ ...config, data_dir: directory, base_url: 'https://AGORA.fixture.test:443' });
+  const service = await AgoraTransfers.create({ ...config, data_dir: directory, public_origin: 'https://AGORA.fixture.test:443' });
   try { expect(service.engine.options.origin).toBe('https://AGORA.fixture.test:443'); }
   finally { await service.engine.close(); }
 });

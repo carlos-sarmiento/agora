@@ -18,7 +18,7 @@ let transfers: AgoraTransfers;
 let app: ReturnType<typeof buildApp>['app'];
 beforeEach(async () => {
   h = await makeHarness({ remote: 'none' });
-  const config = { port: 8700, content_expiration_enabled: false, git: { remote: '', branch: 'master', ssh_key_path: '' }, data_dir: h.root, base_url: 'https://agora.fixture.test', max_upload_mb: 4,
+  const config = { port: 8700, content_expiration_enabled: false, git: { remote: '', branch: 'master', ssh_key_path: '' }, data_dir: h.root, public_origin: 'https://agora.fixture.test', max_upload_mb: 4,
     max_ttl_days: 30, default_ttl_days: 7, staging_claim_minutes: 30,
     allowed_extensions: [...DEFAULT_ALLOWED_EXTENSIONS], agents: [{ name: 'codex', token: 'codex-token-12345678' }],
     browser_auth: { trusted_proxy_ips: ['127.0.0.1'] },

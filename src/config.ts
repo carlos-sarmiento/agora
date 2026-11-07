@@ -35,11 +35,14 @@ const AgentSchema = z
 // ttl_days validation, which lives in a handler, not here.
 const ConfigSchema = z
   .object({
-    base_url: z
-      .string()
-      .min(1)
-      // strip exactly one trailing slash; keep inner path segments.
-      .transform((s) => s.replace(/\/$/, '')),
+    // Agora's own public origin: scheme and host only. Every
+    // artifact, gallery and file-transfer URL is formed from it.
+    public_origin: z.string().url().refine((value) => {
+      const u = new URL(value);
+      return ['http:', 'https:'].includes(u.protocol) && !u.username &&
+        !u.password && u.pathname === '/' && !u.search && !u.hash;
+    }, 'must be an HTTP(S) origin without credentials, path, query or fragment')
+      .transform((value) => new URL(value).origin),
     // Separate hostname: browser cookies ignore ports, so a different port
     // alone is not an isolation boundary for uploaded JavaScript.
     static_base_url: z.string().url().refine((value) => {
@@ -88,11 +91,11 @@ const ConfigSchema = z
   .refine((c) => {
     if (!c.static_base_url) return true;
     try {
-      const main = new URL(c.base_url), content = new URL(c.static_base_url);
+      const main = new URL(c.public_origin), content = new URL(c.static_base_url);
       return main.hostname !== content.hostname &&
         (main.protocol !== 'https:' || content.protocol === 'https:');
     } catch { return false; }
-  }, { path: ['static_base_url'], message: 'must use a different hostname from base_url and HTTPS when base_url uses HTTPS' })
+  }, { path: ['static_base_url'], message: 'must use a different hostname from public_origin and HTTPS when public_origin uses HTTPS' })
   .refine((c) => c.default_ttl_days <= c.max_ttl_days, {
     path: ['default_ttl_days'],
     message: 'default_ttl_days must be <= max_ttl_days',

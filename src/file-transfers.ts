@@ -47,7 +47,7 @@ export class AgoraTransfers {
     const workspace = await privateWorkspace(join(config.data_dir, 'domain-transfers'));
     const maximum = config.max_upload_mb * 1024 * 1024;
     const engine = await TransferStore.create<TransferRequest>({
-      directory: join(config.data_dir, 'file-transfers'), serviceId: config.nebartva.service_id, origin: config.base_url,
+      directory: join(config.data_dir, 'file-transfers'), serviceId: config.nebartva.service_id, origin: config.public_origin,
       limits: { maxFileBytes: maximum },
       operations: [
         operation('agora.artifact.publish', ['project', 'name', 'kind'], 'upload', maximum),
