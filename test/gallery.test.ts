@@ -51,7 +51,7 @@ async function boot(): Promise<Ctx> {
       'git:',
       '  remote: ""',
       'agents:',
-      '  - name: gallery-agent',
+      '  gallery-agent:',
       `    token: ${TOKEN}`,
     ].join('\n'),
     { mode: 0o600 },

@@ -30,6 +30,26 @@ const AgentSchema = z
   })
   .strict();
 
+// A registered agent ID: the same shape as an unprefixed Nebartva agent ID.
+const AGENT_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+// `agents` is a map keyed by the stable agent ID, so a secret
+// overlay merges each agent's token by key rather than by list position. The
+// legacy `[{name, token}]` list is rejected outright. The parsed config keeps
+// the `[{name, token}]` shape the bearer check iterates over.
+const AgentsSchema = z
+  .unknown()
+  .refine((value) => !Array.isArray(value), 'must be a map keyed by agent ID, not a list')
+  .pipe(
+    z
+      .record(
+        z.string().regex(AGENT_ID, 'agent IDs are lowercase letters, digits, "-" and "_" (at most 64)'),
+        z.object({ token: AgentSchema.shape.token }).strict(),
+      )
+      .refine((agents) => Object.keys(agents).length >= 1, 'at least one agent is required'),
+  )
+  .transform((agents): Agent[] => Object.entries(agents).map(([name, { token }]) => ({ name, token })));
+
 // exhaustive schema. Defaults applied by zod. ttl bounds (1..30) are on the
 // CONFIG values themselves per comments — this is distinct from per-artifact
 // ttl_days validation, which lives in a handler, not here.
@@ -73,8 +93,8 @@ const ConfigSchema = z
       })
       .strict()
       .default({}),
-    // >= 1 agent required.
-    agents: z.array(AgentSchema).min(1),
+    // >= 1 agent required, keyed by agent ID.
+    agents: AgentsSchema,
     nebartva: NebartvaSchema.optional(),
     kazi: KaziSchema.optional(),
     // OIDC login is enforced at the trusted reverse proxy. Browser mutations

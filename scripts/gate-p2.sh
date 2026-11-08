@@ -35,7 +35,7 @@ data_dir: $WORK
 default_ttl_days: 7
 max_ttl_days: 30
 agents:
-  - name: gate-agent
+  gate-agent:
     token: $TOKEN
 YAML
 

@@ -78,7 +78,7 @@ async function boot(opts: { omitContentExpirationSetting?: boolean } = {}): Prom
       'git:',
       `  remote: "file://${remoteDir}"`,
       'agents:',
-      '  - name: p5-agent',
+      '  p5-agent:',
       `    token: ${TOKEN}`,
     ].join('\n'),
     { mode: 0o600 },

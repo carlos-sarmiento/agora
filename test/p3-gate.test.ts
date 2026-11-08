@@ -72,7 +72,7 @@ async function boot(): Promise<Ctx> {
       'git:',
       '  remote: ""',
       'agents:',
-      '  - name: p3-agent',
+      '  p3-agent:',
       `    token: ${TOKEN}`,
     ].join('\n'),
     { mode: 0o600 },

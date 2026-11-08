@@ -48,7 +48,7 @@ async function boot(opts: { claimMinutes?: number } = {}): Promise<Ctx> {
       'git:',
       '  remote: ""',
       'agents:',
-      '  - name: p2-agent',
+      '  p2-agent:',
       `    token: ${TOKEN}`,
     ].join('\n'),
     { mode: 0o600 },

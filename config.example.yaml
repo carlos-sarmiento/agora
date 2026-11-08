@@ -17,8 +17,8 @@ git:
   remote: ""                        # empty/absent ⇒ push disabled
   branch: master                    # used everywhere
   ssh_key_path: /data/config/deploy_key
-agents:                             # ≥ 1 required
-  - name: example-agent                # becomes agent identity
+agents:                             # ≥ 1 required, keyed by agent ID
+  example-agent:                       # the key becomes the agent identity
     token: plaintext-token-here     # ≥ 16 chars enforced
 
 # Production uses an OIDC provider at the reverse proxy. Trust only its socket IP,

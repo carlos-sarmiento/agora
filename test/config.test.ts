@@ -36,7 +36,7 @@ git:
   branch: master
   ssh_key_path: /data/config/deploy_key
 agents:
-  - name: example-agent
+  example-agent:
     token: plaintext-token-0123456789
 `;
 
@@ -98,7 +98,7 @@ describe('loadConfig happy path', () => {
       writeConfig(`
 public_origin: http://example.test
 agents:
-  - name: a
+  a:
     token: aaaaaaaaaaaaaaaaaaaa
 `),
     );
@@ -120,7 +120,7 @@ agents:
       writeConfig(`
 public_origin: http://Example.test:9000/
 agents:
-  - name: a
+  a:
     token: aaaaaaaaaaaaaaaaaaaa
 `),
     );
@@ -132,7 +132,7 @@ agents:
       expect(() => loadConfig(writeConfig(`
 public_origin: ${value}
 agents:
-  - name: a
+  a:
     token: aaaaaaaaaaaaaaaaaaaa
 `))).toThrow(ConfigError);
     });
@@ -141,7 +141,7 @@ agents:
     expect(() => loadConfig(writeConfig(`
 base_url: http://example.test
 agents:
-  - name: a
+  a:
     token: aaaaaaaaaaaaaaaaaaaa
 `))).toThrow(ConfigError);
   });
@@ -177,7 +177,7 @@ describe('loadConfig invalid cases (-> ConfigError)', () => {
       loadConfig(
         writeConfig(`
 agents:
-  - name: a
+  a:
     token: aaaaaaaaaaaaaaaaaaaa
 `),
       ),
@@ -190,11 +190,69 @@ agents:
         writeConfig(`
 public_origin: http://example.test
 agents:
-  - name: a
+  a:
     token: shorttoken
 `),
       ),
     ).toThrow(ConfigError);
+  });
+
+  it('agents is a map keyed by agent ID', () => {
+    const cfg = loadConfig(
+      writeConfig(`
+public_origin: http://example.test
+agents:
+  codex:
+    token: codex-token-0123456789
+  claude-code:
+    token: claude-token-0123456789
+`),
+    );
+    expect(cfg.agents).toEqual([
+      { name: 'codex', token: 'codex-token-0123456789' },
+      { name: 'claude-code', token: 'claude-token-0123456789' },
+    ]);
+  });
+
+  it('rejects the legacy agents list without echoing tokens', () => {
+    try {
+      loadConfig(
+        writeConfig(`
+public_origin: http://example.test
+agents:
+  - name: codex
+    token: legacy-secret-0123456789
+`),
+      );
+      expect.unreachable();
+    } catch (error) {
+      expect(error).toBeInstanceOf(ConfigError);
+      expect((error as ConfigError).issue).toBe('agents: must be a map keyed by agent ID, not a list');
+      expect(String(error)).not.toContain('legacy-secret');
+    }
+  });
+
+  it('rejects an empty agents map', () => {
+    expect(() => loadConfig(writeConfig(`
+public_origin: http://example.test
+agents: {}
+`))).toThrow(/agents: at least one agent is required/);
+  });
+
+  it('rejects an invalid agent ID and a leftover name field', () => {
+    expect(() => loadConfig(writeConfig(`
+public_origin: http://example.test
+agents:
+  Codex:
+    token: aaaaaaaaaaaaaaaaaaaa
+`))).toThrow(/agents\.Codex: agent IDs are/);
+    expect(() => loadConfig(writeConfig(`
+public_origin: http://example.test
+agents:
+  codex:
+    name: codex
+    token: aaaaaaaaaaaaaaaaaaaa
+`))).toThrow(/agents\.codex: Unrecognized key/);
   });
 
   it('token exactly 16 chars is accepted (boundary)', () => {
@@ -202,7 +260,7 @@ agents:
       writeConfig(`
 public_origin: http://example.test
 agents:
-  - name: a
+  a:
     token: '0123456789abcdef'
 `),
     );
@@ -216,7 +274,7 @@ agents:
 public_origin: http://example.test
 allowed_extensions: "md,txt,png"
 agents:
-  - name: a
+  a:
     token: aaaaaaaaaaaaaaaaaaaa
 `),
       ),
@@ -230,7 +288,7 @@ agents:
 public_origin: http://example.test
 default_ttl_days: 0
 agents:
-  - name: a
+  a:
     token: aaaaaaaaaaaaaaaaaaaa
 `),
       ),
@@ -244,7 +302,7 @@ agents:
 public_origin: http://example.test
 default_ttl_days: 31
 agents:
-  - name: a
+  a:
     token: aaaaaaaaaaaaaaaaaaaa
 `),
       ),
@@ -258,7 +316,7 @@ agents:
 public_origin: http://example.test
 max_ttl_days: 31
 agents:
-  - name: a
+  a:
     token: aaaaaaaaaaaaaaaaaaaa
 `),
       ),
@@ -272,7 +330,7 @@ agents:
 public_origin: http://example.test
 staging_claim_minutes: 0
 agents:
-  - name: a
+  a:
     token: aaaaaaaaaaaaaaaaaaaa
 `),
       ),
@@ -297,7 +355,7 @@ agents: []
 public_origin: http://example.test
 allowed_extensions: []
 agents:
-  - name: a
+  a:
     token: aaaaaaaaaaaaaaaaaaaa
 `),
       ),
@@ -314,7 +372,7 @@ public_origin: http://example.test
 default_ttl_days: 20
 max_ttl_days: 10
 agents:
-  - name: a
+  a:
     token: aaaaaaaaaaaaaaaaaaaa
 `),
       );
@@ -333,7 +391,7 @@ public_origin: http://example.test
 default_ttl_days: 15
 max_ttl_days: 15
 agents:
-  - name: a
+  a:
     token: aaaaaaaaaaaaaaaaaaaa
 `),
     );
@@ -349,7 +407,7 @@ agents:
 public_origin: http://example.test
 bogus_key: 1
 agents:
-  - name: a
+  a:
     token: aaaaaaaaaaaaaaaaaaaa
 `),
       );
@@ -370,7 +428,7 @@ git:
   branch: master
   typo_key: x
 agents:
-  - name: a
+  a:
     token: aaaaaaaaaaaaaaaaaaaa
 `),
       );
@@ -388,7 +446,7 @@ agents:
         writeConfig(`
 public_origin: http://example.test
 agents:
-  - name: a
+  a:
     token: aaaaaaaaaaaaaaaaaaaa
     extra: nope
 `),
@@ -411,7 +469,7 @@ agents:
   it('ConfigError message includes the path and an issue', () => {
     const p = writeConfig(`
 agents:
-  - name: a
+  a:
     token: aaaaaaaaaaaaaaaaaaaa
 `);
     try {

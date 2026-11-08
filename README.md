@@ -110,7 +110,7 @@ validated with zod at boot; an invalid config prints `config error: {path}:
 | `git.remote`                 | no       | `""` (push disabled)      | Backup remote URL (`file://`, `ssh://`, or scp-style); empty ⇒ no push  |
 | `git.branch`                 | no       | `master`                  | Branch used everywhere (init, push, rev-list)                           |
 | `git.ssh_key_path`           | no       | `/data/config/deploy_key` | SSH key for pushing to `git.remote`                                     |
-| `agents`                     | yes      | —                         | ≥ 1 agent; each `{name, token}`, token ≥ 16 chars. `name` = identity    |
+| `agents`                     | yes      | —                         | ≥ 1 agent, keyed by agent ID (= identity); each `{token}`, ≥ 16 chars   |
 
 Default `allowed_extensions`: `md txt html css js json csv png jpg jpeg gif webp
 svg mp4 webm mp3 wav pdf zip ico woff woff2`.
@@ -120,7 +120,7 @@ Minimal config:
 ```yaml
 public_origin: http://localhost:8700
 agents:
-  - name: example-agent
+  example-agent:
     token: replace-with-a-long-random-token
 ```
 
