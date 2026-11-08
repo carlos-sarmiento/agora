@@ -14,7 +14,7 @@ import { Staging } from '../src/staging.js';
 const nebartva = NebartvaSchema.parse({ authority_url: 'https://authority.example', service_id: 'agora',
   service_token: 's'.repeat(32), validation_token: 'v'.repeat(32) });
 const config = { agents: [{ name: 'codex', token: 'codex-token-12345678' }], nebartva,
-  max_upload_mb: 10, staging_claim_minutes: 30 } as Config;
+  max_upload_mb: 10, staging_claim: 30 * 60_000 } as Config;
 const compact = (value: object) => 'header.' + Buffer.from(JSON.stringify(value)).toString('base64url') + '.signature';
 const attestation = (body: string, agent = 'writer') => compact({ version: 'nebartva.request-attestation.v1', aud: 'agora',
   assertion: compact({ version: 'nebartva.local-session.v1', aud: 'nebartva-local-signer', agent_id: agent }),
@@ -67,7 +67,7 @@ it('accepts only agent standing callbacks with the service credential', () => {
 it('verifies streamed bytes before registering uploads and cleans up tampering', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'agora-auth-'));
   try {
-    const staging = new Staging({ stagingDir: directory, claimMinutes: 30, now: Date.now });
+    const staging = new Staging({ stagingDir: directory, claimMs: 30 * 60_000, now: Date.now });
     const register = vi.spyOn(staging, 'register');
     const authority = vi.fn(async () => new Response(JSON.stringify(allow)));
     vi.stubGlobal('fetch', authority);

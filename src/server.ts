@@ -114,8 +114,8 @@ export function buildApp(deps: ServerDeps): BuiltApp {
   const bearerAuth = makeBearerAuth(config);
   const knowledge = new Knowledge(store, config);
   app.use('*', async (c, next) => {
-    const staticOrigin = config.static_base_url !== undefined &&
-      new URL(c.req.url).host === new URL(config.static_base_url).host;
+    const staticOrigin = config.sites_public_origin !== undefined &&
+      new URL(c.req.url).host === new URL(config.sites_public_origin).host;
     c.set('staticOrigin', staticOrigin);
     if (staticOrigin) {
       // This hostname must never expose the library, APIs, upload or MCP,
@@ -201,7 +201,7 @@ export function buildApp(deps: ServerDeps): BuiltApp {
   // Web viewer + dashboard, /healthz, and the special routes
   // (/favicon.ico, /robots.txt, bare /{project}) — all live in routes/web.ts.
   registerKnowledgeRoutes(app, knowledge);
-  registerWebRoutes(app, { store, gitops, staging, sweeper, repoDir, now, knowledge, get staticBaseUrl() { return config.static_base_url; }, protectedBrowser: !!config.browser_auth });
+  registerWebRoutes(app, { store, gitops, staging, sweeper, repoDir, now, knowledge, get sitesOrigin() { return config.sites_public_origin; }, protectedBrowser: !!config.browser_auth });
 
   // Fallback 404 = the page (unknown route, no name segment, etc.).
   app.notFound((c) => {

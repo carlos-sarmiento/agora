@@ -18,7 +18,7 @@ it('protected sites fail explicitly without a content hostname and leave uploads
     const result = await r.json() as { result: { content: { text: string }[] } };
     const failure = JSON.parse(result.result.content[0]!.text);
     expect(failure.error).toBe('bad_request');
-    expect(failure.message).toContain('static_base_url');
+    expect(failure.message).toContain('sites_public_origin');
     expect(failure.message).toContain('reusable');
     const retry = await fetch(f.inner + '/mcp', {
       method: 'POST',
@@ -32,6 +32,6 @@ it('protected sites fail explicitly without a content hostname and leave uploads
     expect(JSON.parse(retryResult.result.content[0]!.text).kind).toBe('file');
     const page = await fetch(f.base + '/fixture/report/');
     expect(page.status).toBe(503);
-    expect(await page.text()).toContain('static_base_url');
+    expect(await page.text()).toContain('sites_public_origin');
   } finally { await f.close(); }
 });

@@ -41,7 +41,7 @@ const AUDIO_EXTS: ReadonlySet<string> = new Set(['mp3', 'wav']);
 
 export interface WebDeps {
   knowledge?: Knowledge;
-  staticBaseUrl?: string;
+  sitesOrigin?: string;
   protectedBrowser?: boolean;
   store: Store;
   gitops: GitOps;
@@ -204,7 +204,7 @@ export function registerWebRoutes(app: Hono<AppEnv>, deps: WebDeps): void {
 
     // (4) bundle redirect: bundle root ⇒ 302 to trailing-slash form.
     if (meta.kind === 'bundle' || meta.kind === 'static_site') {
-      return c.redirect(`${meta.kind === 'static_site' ? deps.staticBaseUrl ?? '' : ''}/${project}/${name}/${new URL(c.req.url).search}`, 302);
+      return c.redirect(`${meta.kind === 'static_site' ? deps.sitesOrigin ?? '' : ''}/${project}/${name}/${new URL(c.req.url).search}`, 302);
     }
 
     // (5) viewer routing for single files.
@@ -240,8 +240,8 @@ export function registerWebRoutes(app: Hono<AppEnv>, deps: WebDeps): void {
       return notFound(c); // malformed percent-encoding ⇒ 404, not 500
     }
 
-    if (meta.kind === 'static_site' && deps.staticBaseUrl && !c.get('staticOrigin')) {
-      return c.redirect(deps.staticBaseUrl + c.req.path + new URL(c.req.url).search, 302);
+    if (meta.kind === 'static_site' && deps.sitesOrigin && !c.get('staticOrigin')) {
+      return c.redirect(deps.sitesOrigin + c.req.path + new URL(c.req.url).search, 302);
     }
 
     // Serve directory indexes with canonical slashes, preserving query strings
@@ -268,7 +268,7 @@ export function registerWebRoutes(app: Hono<AppEnv>, deps: WebDeps): void {
       return c.text('This legacy bundle contains website files. Republish its ZIP with kind: static_site and base_path: /' + project + '/' + name + '/. The embedded viewer has been retired.', 409);
     }
     if (meta.kind === 'static_site' && deps.protectedBrowser && !c.get('staticOrigin')) {
-      return c.text('Static site hosting requires an authenticated static_base_url on a dedicated hostname.', 503);
+      return c.text('Static site hosting requires an authenticated sites_public_origin on a dedicated hostname.', 503);
     }
     c.set('rawArtifact', true);
     return serveBundleFile(c, abs, rel);

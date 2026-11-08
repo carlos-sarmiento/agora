@@ -102,15 +102,21 @@ validated with zod at boot; an invalid config prints `config error: {path}:
 | `port`                       | no       | `8700`                    | Listen port                                                             |
 | `data_dir`                   | no       | `/data`                   | Root for `artifacts/` (repo), `cache/`, `staging/`                      |
 | `content_expiration_enabled` | no       | `false`                   | Opt in to TTL enforcement and automatic deletion of published content   |
-| `default_ttl_days`           | no       | `7`                       | TTL used when expiration is enabled and a publish omits `ttl_days`      |
-| `max_ttl_days`               | no       | `30`                      | Upper bound for `ttl_days` when expiration is enabled (1..30)           |
-| `staging_claim_minutes`      | no       | `30`                      | How long an unclaimed upload handle survives before purge               |
+| `default_ttl`                | no       | `7d`                      | TTL used when expiration is enabled and a publish omits `ttl_days`      |
+| `max_ttl`                    | no       | `30d`                     | Upper bound for `ttl_days` when expiration is enabled (`1d`..`30d`)     |
+| `staging_claim`              | no       | `30m`                     | How long an unclaimed upload handle survives before purge               |
 | `max_upload_mb`              | no       | `1024`                    | Cap for `POST /upload` streamed bytes                                   |
 | `allowed_extensions`         | no       | the 24-item list below    | Whitelist of file extensions; **replaces** the default (does not merge) |
 | `git.remote`                 | no       | `""` (push disabled)      | Backup remote URL (`file://`, `ssh://`, or scp-style); empty ⇒ no push  |
 | `git.branch`                 | no       | `master`                  | Branch used everywhere (init, push, rev-list)                           |
 | `git.ssh_key_path`           | no       | `/data/config/deploy_key` | SSH key for pushing to `git.remote`                                     |
 | `agents`                     | yes      | —                         | ≥ 1 agent, keyed by agent ID (= identity); each `{token}`, ≥ 16 chars   |
+
+Durations (`default_ttl`, `max_ttl`, `staging_claim`, `nebartva.timeout`,
+`kazi.refresh_interval`, `kazi.timeout`) are strings of one integer and one
+unit (`ms`, `s`, `m`, `h` or `d`, where `d` is 24 hours), such as `30m`. Bare
+numbers, fractions, uppercase and compound values such as `1h30m` are rejected,
+as are the retired `*_days`, `*_minutes`, `*_seconds` and `*_ms` keys.
 
 Default `allowed_extensions`: `md txt html css js json csv png jpg jpeg gif webp
 svg mp4 webm mp3 wav pdf zip ico woff woff2`.
@@ -245,7 +251,8 @@ websites, `kind: "bundle"` for extracted non-website file collections, or
 
 ### Static websites
 
-Set `static_base_url` to a dedicated HTTP(S) origin, for example
+Set `sites_public_origin` (Agora's second own origin, the static-site
+content host) to a dedicated HTTP(S) origin, for example
 `https://sites.example.com`. Route that hostname to the same Agora
 backend, preserving the original `Host` header. When `browser_auth` is enabled,
 enforce OIDC login on **both** hostnames through the trusted proxy. Prefer
@@ -257,9 +264,9 @@ content host serves only GET/HEAD requests for published static site members; th
 library, APIs, MCP, uploads and application assets are unavailable there.
 Proxy/DNS/certificate setup is required before enabling this setting.
 
-The setting requires a different hostname from `base_url` (a different port is
-insufficient because cookies ignore ports), and HTTPS when the library uses
-HTTPS. Agora uses the request URL's host, never `X-Forwarded-Host`, to select
+The setting requires a different hostname from `public_origin` (a different
+port is insufficient because cookies ignore ports), and HTTPS when the library
+uses HTTPS. Agora uses the request URL's host, never `X-Forwarded-Host`, to select
 the content host. Existing artifact links redirect to the content hostname;
 all relative asset URLs stay there. Both origins retain authentication.
 
@@ -311,7 +318,7 @@ private/no-store when browser authentication is enabled, so overwrites appear
 on reload. A multi-request page load overlapping an overwrite can span versions;
 use versioned bundle names if you require an immutable site release.
 
-With `browser_auth`, static site publication requires `static_base_url`.
+With `browser_auth`, static site publication requires `sites_public_origin`.
 Without browser authentication, local development may serve static sites on the
 main hostname. The embedded viewer and its rewriting/compilation pipeline have
 been removed; there is no fallback viewer.

@@ -18,8 +18,8 @@ cat >"$CONFIG" <<YAML
 public_origin: $BASE
 port: 8713
 data_dir: $WORK
-default_ttl_days: 7
-max_ttl_days: 30
+default_ttl: 7d
+max_ttl: 30d
 agents:
   gate-agent:
     token: $TOKEN

@@ -44,7 +44,7 @@ async function boot(opts: { claimMinutes?: number } = {}): Promise<Ctx> {
       'public_origin: http://localhost:8700',
       `data_dir: ${root}`,
       'max_upload_mb: 100',
-      `staging_claim_minutes: ${opts.claimMinutes ?? 30}`,
+      `staging_claim: ${opts.claimMinutes ?? 30}m`,
       'git:',
       '  remote: ""',
       'agents:',
@@ -63,7 +63,7 @@ async function boot(opts: { claimMinutes?: number } = {}): Promise<Ctx> {
   const store = new Store({ gitops, repoDir, cacheDir: join(root, 'cache'), config, now });
   const staging = new Staging({
     stagingDir: join(root, 'staging'),
-    claimMinutes: config.staging_claim_minutes,
+    claimMs: config.staging_claim,
     now,
   });
   await staging.reload();

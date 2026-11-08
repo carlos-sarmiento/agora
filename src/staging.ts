@@ -14,7 +14,7 @@ export interface StagingOptions {
   /** `{data_dir}/staging`. */
   stagingDir: string;
   /** default 30; a record older than this is purgeable. */
-  claimMinutes: number;
+  claimMs: number;
   /** Injectable clock. */
   now?: () => number;
   /**
@@ -42,7 +42,7 @@ export class Staging {
 
   constructor(opts: StagingOptions) {
     this.stagingDir = opts.stagingDir;
-    this.claimMs = opts.claimMinutes * 60_000;
+    this.claimMs = opts.claimMs;
     this.now = opts.now ?? (() => Date.now());
     this.mtimeMsOf = opts.mtimeMsOf ?? (async (p) => (await stat(p)).mtimeMs);
   }

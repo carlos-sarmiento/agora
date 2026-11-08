@@ -93,8 +93,8 @@ members still appear at the scoped root and are excluded from non-root searches.
 kazi:
   base_url: https://kazi.example.test
   token_file: /run/secrets/agora-kazi-token
-  refresh_seconds: 300
-  timeout_ms: 3000
+  refresh_interval: 5m
+  timeout: 3s
   web_url: https://kazi.example.test
 ```
 

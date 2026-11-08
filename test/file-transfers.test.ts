@@ -26,9 +26,9 @@ const request: TransferRequest = { context: {} as Context<AppEnv>, verified: {
 beforeEach(async () => {
   h = await makeHarness({ remote: 'none' });
   config = { port: 8700, content_expiration_enabled: false, git: { remote: '', branch: 'master', ssh_key_path: '' }, data_dir: h.root, public_origin: 'https://agora.fixture.test', max_upload_mb: 4,
-    max_ttl_days: 30, default_ttl_days: 7, staging_claim_minutes: 30,
+    max_ttl: 30 * 86_400_000, default_ttl: 7 * 86_400_000, staging_claim: 30 * 60_000,
     allowed_extensions: [...DEFAULT_ALLOWED_EXTENSIONS], agents: [],
-    nebartva: { authority_url: 'https://authority.fixture.test', service_id: 'agora', service_token: 's'.repeat(32), validation_token: 'v'.repeat(32), timeout_seconds: 5 },
+    nebartva: { authority_url: 'https://authority.fixture.test', service_id: 'agora', service_token: 's'.repeat(32), validation_token: 'v'.repeat(32), timeout: 5_000 },
   } as Config;
   transfers = await AgoraTransfers.create(config);
   vi.spyOn(transfers.engine.options.authority, 'authorize').mockImplementation(async input => input.verified!);
@@ -40,7 +40,7 @@ async function upload(operation = 'agora.artifact.publish', context: JsonObject 
   return descriptor.transfer_id;
 }
 async function mcpCall(name: string, args: object, callRequest: TransferRequest = request): Promise<DomainResult> {
-  const server = buildMcpServer('fixture', { config, store: h.store, staging: new Staging({ stagingDir: `${h.root}/legacy`, claimMinutes: 30, now: Date.now }), repoDir: h.repoDir, now: Date.now, transfers, transferRequest: callRequest }, '2026.11.5');
+  const server = buildMcpServer('fixture', { config, store: h.store, staging: new Staging({ stagingDir: `${h.root}/legacy`, claimMs: 30 * 60_000, now: Date.now }), repoDir: h.repoDir, now: Date.now, transfers, transferRequest: callRequest }, '2026.11.5');
   const client = new Client({ name: 'fixture', version: '2026.11.5' });
   const [a, b] = InMemoryTransport.createLinkedPair();
   await server.connect(b); await client.connect(a);
@@ -132,7 +132,7 @@ it('gallery creation accepts valid inputs, preserves rejected uploads, and binds
 });
 
 it('fails closed when Nebartva is configured without the engine and retires only the Nebartva raw upload', async () => {
-  const deps = { config, store: h.store, staging: new Staging({ stagingDir: `${h.root}/legacy`, claimMinutes: 30, now: Date.now }), gitops: h.gitops, repoDir: h.repoDir, now: Date.now, version: '2026.11.5' };
+  const deps = { config, store: h.store, staging: new Staging({ stagingDir: `${h.root}/legacy`, claimMs: 30 * 60_000, now: Date.now }), gitops: h.gitops, repoDir: h.repoDir, now: Date.now, version: '2026.11.5' };
   expect(() => buildApp(deps)).toThrow('requires the shared file-transfer engine');
   const { app } = buildApp({ ...deps, transfers });
   expect((await app.request('/upload', { method: 'POST', body: 'bytes' })).status).toBe(410);

@@ -23,8 +23,8 @@ beforeEach(async () => {
   h = await makeHarness({ remote: 'none' });
   config = {
     public_origin: 'http://localhost:8700', port: 8700, data_dir: h.root,
-    content_expiration_enabled: false, default_ttl_days: 7, max_ttl_days: 30,
-    staging_claim_minutes: 30, max_upload_mb: 32,
+    content_expiration_enabled: false, default_ttl: 7 * 86_400_000, max_ttl: 30 * 86_400_000,
+    staging_claim: 30 * 60_000, max_upload_mb: 32,
     allowed_extensions: [...DEFAULT_ALLOWED_EXTENSIONS],
     git: { remote: '', branch: 'master', ssh_key_path: '' },
     agents: [{ name: 'test', token: 'test-token-1234567890' }],
@@ -101,7 +101,7 @@ describe('additional project memberships', () => {
       expect(h.store.getGallery('home','album')?.additional_projects).toEqual(raw);
       expect((await h.store.responseMetadata(h.store.getGallery('home','album')!)).additional_projects).toEqual(expected);
       expect(h.store.getGallery('home','album')?.images).toHaveLength(1);
-      const server = buildMcpServer('test',{config,store:h.store,staging:new Staging({stagingDir:join(h.root,'staging'),claimMinutes:30}),repoDir:h.repoDir,now:h.now},'test');
+      const server = buildMcpServer('test',{config,store:h.store,staging:new Staging({stagingDir:join(h.root,'staging'),claimMs: 30 * 60_000}),repoDir:h.repoDir,now:h.now},'test');
       const client = new Client({name:'test',version:'1'});
       const [a,b] = InMemoryTransport.createLinkedPair(); await server.connect(a); await client.connect(b);
       try {
@@ -210,7 +210,7 @@ describe('additional project memberships', () => {
     await new Promise<void>((resolve) => http!.listen(0,'127.0.0.1',resolve));
     const token = join(h.root,'kazi-token'); await writeFile(token,'mock-token');
     const url = 'http://127.0.0.1:' + (http.address() as AddressInfo).port;
-    config.kazi = {base_url:url,web_url:url,token_file:token,refresh_seconds:300,timeout_ms:1000};
+    config.kazi = {base_url:url,web_url:url,token_file:token,refresh_interval:300_000,timeout:1000};
     k = new Knowledge(h.store,config);
     for (const [project,kaziId] of [['garden',undefined],[undefined,'K13'],['garden','K13']]) {
       const root = (await k.browse(project,'',0,50,kaziId)).items.filter((e) => 'id' in e);
@@ -233,7 +233,7 @@ describe('additional project memberships', () => {
     const intersected = await k.search('Orchids','home','plans',20,0,'K13');
     expect(intersected.results.map((e) => e.id)).toEqual(['home/linked.md']);
     expect(intersected.results[0]).toMatchObject({membership:'main',folder:'plans',main_folder:'plans'});
-    const built = buildApp({config,store:h.store,gitops:h.gitops,staging:new Staging({stagingDir:join(h.root,'staging'),claimMinutes:30}),repoDir:h.repoDir,version:'test',now:h.now});
+    const built = buildApp({config,store:h.store,gitops:h.gitops,staging:new Staging({stagingDir:join(h.root,'staging'),claimMs: 30 * 60_000}),repoDir:h.repoDir,version:'test',now:h.now});
     try {
       for (const query of ['project=garden&folder=','project=garden','project=garden&folder=&q=Orchids']) {
         const response = await built.app.request('/library?' + query);
@@ -261,7 +261,7 @@ describe('additional project memberships', () => {
     await new Promise<void>((resolve) => http!.listen(0,'127.0.0.1',resolve));
     const token = join(h.root,'kazi-token'); await writeFile(token,'mock-token');
     const url = 'http://127.0.0.1:' + (http.address() as AddressInfo).port;
-    config.kazi = {base_url:url,web_url:url,token_file:token,refresh_seconds:300,timeout_ms:1000};
+    config.kazi = {base_url:url,web_url:url,token_file:token,refresh_interval:300_000,timeout:1000};
     k = new Knowledge(h.store,config);
     const browse = await k.browse(undefined,undefined,0,50,'K13');
     expect(browse.kazi_status).toBe('fresh');
@@ -271,7 +271,7 @@ describe('additional project memberships', () => {
     expect((await k.search('Orchids',undefined,undefined,20,0,'K99')).results).toEqual([]);
     expect((await k.browse('other',undefined,0,50,'K13')).items).toEqual([]);
     await writeRenderCache(h.cacheDir,'home','note.md',{bodyHtml:'<h1>Orchids reference</h1>',toc:[]});
-    const built = buildApp({config,store:h.store,gitops:h.gitops,staging:new Staging({stagingDir:join(h.root,'staging'),claimMinutes:30}),repoDir:h.repoDir,version:'test',now:h.now});
+    const built = buildApp({config,store:h.store,gitops:h.gitops,staging:new Staging({stagingDir:join(h.root,'staging'),claimMs: 30 * 60_000}),repoDir:h.repoDir,version:'test',now:h.now});
     try {
       const projectPage = await built.app.request('/library?project=garden');
       expect(projectPage.status).toBe(200);
@@ -284,7 +284,7 @@ describe('additional project memberships', () => {
       expect(html).toContain('garden</a>');
       expect(html).toContain('K13 · Garden planning');
     } finally { await built.knowledge.close(); }
-    const server = buildMcpServer('test',{ config,store:h.store,staging:new Staging({stagingDir:join(h.root,'staging'),claimMinutes:30}),repoDir:h.repoDir,knowledge:k,now:h.now },'test');
+    const server = buildMcpServer('test',{ config,store:h.store,staging:new Staging({stagingDir:join(h.root,'staging'),claimMs: 30 * 60_000}),repoDir:h.repoDir,knowledge:k,now:h.now },'test');
     const client = new Client({name:'test',version:'1'});
     const [a,b] = InMemoryTransport.createLinkedPair(); await server.connect(a); await client.connect(b);
     try {

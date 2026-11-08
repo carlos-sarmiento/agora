@@ -91,7 +91,7 @@ async function boot(opts: { omitContentExpirationSetting?: boolean } = {}): Prom
   const gitops = new GitOps({ repoDir, branch: 'master', remote: `file://${remoteDir}`, backoffBaseMs: 100, now });
   await gitops.init();
   const store = new Store({ gitops, repoDir, cacheDir, config, renderer, now });
-  const staging = new Staging({ stagingDir: join(root, 'staging'), claimMinutes: 30, now });
+  const staging = new Staging({ stagingDir: join(root, 'staging'), claimMs: 30 * 60_000, now });
   await staging.reload();
   await store.rebuildIndex();
 

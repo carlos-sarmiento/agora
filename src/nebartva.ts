@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod/v3';
 import type { VerifiedAccess } from '@oripoto/nebartva-file-transfers';
 import type { Context } from 'hono';
+import { SECOND_MS, durationSchema } from './duration.js';
 import type { AppEnv } from './server.js';
 
 export const NebartvaSchema = z.object({
@@ -12,7 +13,8 @@ export const NebartvaSchema = z.object({
   service_id: z.literal('agora'),
   service_token: z.string().min(32),
   validation_token: z.string().min(32),
-  timeout_seconds: z.number().positive().max(30).default(5),
+  // duration in milliseconds, 1ms..30s.
+  timeout: durationSchema({ min: 1, max: 30 * SECOND_MS }).default('5s'),
 }).strict();
 export type NebartvaConfig = z.infer<typeof NebartvaSchema>;
 
@@ -108,7 +110,7 @@ export async function authorizeVerified(config: NebartvaConfig, c: Context<AppEn
   let decision: Record<string, unknown>;
   try {
     const response = await fetch(config.authority_url.replace(/\/$/, '') + (discovery ? '/v1/request-authenticate' : '/v1/request-authorize'), {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(config.timeout_seconds * 1000),
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(config.timeout),
       headers: { authorization: 'Bearer ' + config.service_token, 'content-type': 'application/json' },
       body: JSON.stringify({
         version: discovery ? 'nebartva.request-authentication.v1' : 'nebartva.request-authorization.v1', request_attestation: attestation,

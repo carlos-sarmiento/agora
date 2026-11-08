@@ -62,7 +62,7 @@ async function boot(): Promise<Ctx> {
   const gitops = new GitOps({ repoDir, branch: 'master', now });
   await gitops.init();
   const store = new Store({ gitops, repoDir, cacheDir: join(root, 'cache'), config, now });
-  const staging = new Staging({ stagingDir: join(root, 'staging'), claimMinutes: 30, now });
+  const staging = new Staging({ stagingDir: join(root, 'staging'), claimMs: 30 * 60_000, now });
   await staging.reload();
   await store.rebuildIndex();
   const { app } = buildApp({ config, gitops, store, staging, repoDir, version: '0.0.0', now });

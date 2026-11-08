@@ -108,7 +108,7 @@ export function registerUploadRoute(
     };
     await staging.register(record);
 
-    const expiresAt = new Date(now() + config.staging_claim_minutes * 60_000).toISOString();
+    const expiresAt = new Date(now() + config.staging_claim).toISOString();
     return c.json({ handle, size_bytes: size, expires_at: expiresAt }, 200);
   });
 }

@@ -1,6 +1,7 @@
 import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
 import { z } from 'zod/v3';
 import { validateProject } from './names.js';
+import { DAY_MS, SECOND_MS, durationSchema } from './duration.js';
 
 const httpUrl = z.string().url().refine((value) => {
   try {
@@ -13,8 +14,9 @@ const httpUrl = z.string().url().refine((value) => {
 export const KaziSchema = z.object({
   base_url: httpUrl,
   token_file: z.string().min(1),
-  refresh_seconds: z.number().int().min(1).max(86400).default(300),
-  timeout_ms: z.number().int().min(1).max(60000).default(3000),
+  // durations in milliseconds: refresh 1s..1d, timeout 1ms..60s.
+  refresh_interval: durationSchema({ min: SECOND_MS, max: DAY_MS }).default('5m'),
+  timeout: durationSchema({ min: 1, max: 60 * SECOND_MS }).default('3s'),
   web_url: httpUrl.optional(),
 }).strict().transform((config) => ({ ...config, web_url: config.web_url ?? config.base_url }));
 export type KaziConfig = z.infer<typeof KaziSchema>;
@@ -81,7 +83,7 @@ export class Kazi {
     void this.ensureFresh();
     // Refresh on each tick even if the previous response arrived just after the
     // timer started; checking TTL here could otherwise skip every second tick.
-    this.timer = setInterval(() => { void this.refresh(); }, this.config.refresh_seconds * 1000);
+    this.timer = setInterval(() => { void this.refresh(); }, this.config.refresh_interval);
     this.timer.unref();
   }
   async ensureFresh(): Promise<void> {
@@ -101,7 +103,7 @@ export class Kazi {
     try {
       const response = await fetch(config.base_url + '/api/v1/agora-projects', {
         headers: { Authorization: 'Bearer ' + this.token }, redirect: 'error',
-        signal: AbortSignal.any([this.controller.signal, AbortSignal.timeout(config.timeout_ms)]),
+        signal: AbortSignal.any([this.controller.signal, AbortSignal.timeout(config.timeout)]),
       });
       if (!response.ok || !response.body) {
         await response.body?.cancel().catch(() => undefined);
@@ -133,12 +135,12 @@ export class Kazi {
       this.reverse = reverse;
       this.good = true;
       this.failed = false;
-      this.expiresAt = Date.now() + config.refresh_seconds * 1000;
+      this.expiresAt = Date.now() + config.refresh_interval;
       this.retryAt = this.expiresAt;
     } catch {
       // Preserve last-good values and never log HTTP bodies, headers, or tokens.
       this.failed = true;
-      this.retryAt = Date.now() + config.refresh_seconds * 1000;
+      this.retryAt = Date.now() + config.refresh_interval;
     } finally { this.controller = undefined; }
   }
   async close(): Promise<void> {

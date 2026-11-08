@@ -27,6 +27,7 @@ import {
   type Store,
 } from './store.js';
 import { Staging, StagingError } from './staging.js';
+import { DAY_MS } from './duration.js';
 import { ZipError } from './zip.js';
 import { extOf, isAllowed, normalizeName, validateName, validateProject, RESERVED_PROJECT_NAMES } from './names.js';
 import type { ArtifactMeta, GalleryMeta, GitOrigin, JsonObject } from './types.js';
@@ -200,8 +201,8 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
       title: 'Publish artifact',
       description:
         "Publish a prepared transfer to Agora. Call files_prepare_upload with operation agora.artifact.publish and context {project,name,kind}, upload through nebartva-http, then pass transfer_id. kind defaults to auto; static_site requires the exact base_path /{project}/{name}/ and a website ZIP. bundle is a collection of non-website files. description is required on first publication. Existing names require deliberate overwrite:true. File bytes never enter MCP. Never automatically retry an uncertain publication." +
-        (config.browser_auth && !config.static_base_url
-          ? " Static site publication is currently unavailable: the operator must configure static_base_url."
+        (config.browser_auth && !config.sites_public_origin
+          ? " Static site publication is currently unavailable: the operator must configure sites_public_origin."
           : " Static site publication is enabled."),
       inputSchema: {
         project: z.string(),
@@ -264,8 +265,8 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
       const expected = `/${project}/${name}/`;
       if (args.base_path !== expected)
         return fail('bad_request', `static_site requires base_path: "${expected}". Build with this base path or relative asset URLs; leading / URLs refer to the content host root. Agora does not rewrite paths.`);
-      if (config.browser_auth && !config.static_base_url)
-        return fail('bad_request', 'static_site is unavailable until the operator configures an authenticated static_base_url on a dedicated hostname. Your transfer_id is still reusable.');
+      if (config.browser_auth && !config.sites_public_origin)
+        return fail('bad_request', 'static_site is unavailable until the operator configures an authenticated sites_public_origin on a dedicated hostname. Your transfer_id is still reusable.');
     } else if (args.base_path !== undefined) {
       return fail('bad_request', 'base_path is only valid with kind: static_site');
     }
@@ -395,7 +396,7 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
         kind: meta.kind,
         ...(meta.kind === 'static_site' ? {
           base_path: `/${meta.project}/${meta.name}/`,
-          site_url: `${config.static_base_url ?? config.public_origin}/${meta.project}/${meta.name}/`,
+          site_url: `${config.sites_public_origin ?? config.public_origin}/${meta.project}/${meta.name}/`,
         } : {}),
         size_bytes: meta.size_bytes,
         expires_at: meta.expires_at,
@@ -410,11 +411,11 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
     }
   }
 
-  /** default when absent; integer in 1..max_ttl_days else invalid_ttl. */
+  /** default when absent; integer in 1..max_ttl (in days) else invalid_ttl. */
   function resolveTtl(ttl: number | undefined): number | ToolResult {
-    if (ttl === undefined) return config.default_ttl_days;
-    if (!Number.isInteger(ttl) || ttl < 1 || ttl > config.max_ttl_days) {
-      return fail('invalid_ttl', `ttl_days must be an integer in 1..${config.max_ttl_days}`);
+    if (ttl === undefined) return config.default_ttl / DAY_MS;
+    if (!Number.isInteger(ttl) || ttl < 1 || ttl > config.max_ttl / DAY_MS) {
+      return fail('invalid_ttl', `ttl_days must be an integer in 1..${config.max_ttl / DAY_MS}`);
     }
     return ttl;
   }
@@ -474,8 +475,8 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
       if ('content' in names) return names;
       // absent/non-int/out-of-range ⇒ invalid_ttl (no default applied here).
       const ttl = args.ttl_days;
-      if (ttl === undefined || !Number.isInteger(ttl) || ttl < 1 || ttl > config.max_ttl_days) {
-        return fail('invalid_ttl', `ttl_days must be an integer in 1..${config.max_ttl_days}`);
+      if (ttl === undefined || !Number.isInteger(ttl) || ttl < 1 || ttl > config.max_ttl / DAY_MS) {
+        return fail('invalid_ttl', `ttl_days must be an integer in 1..${config.max_ttl / DAY_MS}`);
       }
       try {
         const meta = await store.updateExpiry(names.project, names.name, ttl, identity);

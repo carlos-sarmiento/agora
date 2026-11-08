@@ -23,7 +23,7 @@ beforeEach(async () => {
   });
   await new Promise<void>((resolve) => server.listen(0,'127.0.0.1',resolve));
   const url = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
-  config = {base_url:url,web_url:url,token_file:token,refresh_seconds:1,timeout_ms:100};
+  config = {base_url:url,web_url:url,token_file:token,refresh_interval:1000,timeout:100};
   client = new Kazi(config);
 });
 afterEach(async () => {

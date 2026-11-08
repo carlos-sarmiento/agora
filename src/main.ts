@@ -58,7 +58,7 @@ async function main(): Promise<void> {
   const store = new Store({ gitops, repoDir, cacheDir, config, renderer, now });
   const staging = new Staging({
     stagingDir,
-    claimMinutes: config.staging_claim_minutes,
+    claimMs: config.staging_claim,
     now,
   });
 

@@ -3,13 +3,13 @@ public_origin: http://localhost:8700  # REQUIRED; scheme and host only, no path
 # Optional dedicated static-site hostname. Route it to this same backend,
 # preserve Host, and enforce OIDC login independently on BOTH hostnames.
 # Prefer host-only cookies; domain-wide SSO cookies must be HttpOnly and Secure.
-# static_base_url: https://sites.example.com
+# sites_public_origin: https://sites.example.com
 port: 8700
 data_dir: /data                     # repo at {data_dir}/artifacts, cache/, staging/
 content_expiration_enabled: false   # omitted = false; content is permanent
-default_ttl_days: 7                 # 1–30
-max_ttl_days: 30                    # 1–30
-staging_claim_minutes: 30           # > 0
+default_ttl: 7d                     # whole days, 1d–30d
+max_ttl: 30d                        # whole days, 1d–30d
+staging_claim: 30m                  # > 0
 max_upload_mb: 1024                 # cap
 allowed_extensions: [md, txt, html, css, js, json, csv, png, jpg, jpeg, gif,
                      webp, svg, mp4, webm, mp3, wav, pdf, zip, ico, woff, woff2, mjs, wasm, avif, webmanifest, map, ttf, otf]
@@ -33,8 +33,8 @@ agents:                             # ≥ 1 required, keyed by agent ID
 # kazi:
 #   base_url: https://kazi.example.test
 #   token_file: /run/secrets/agora-kazi-token
-#   refresh_seconds: 300
-#   timeout_ms: 3000
+#   refresh_interval: 5m            # 1s–1d
+#   timeout: 3s                     # up to 60s
 #   web_url: https://kazi.example.test  # optional; defaults to base_url
 
 # Optional hybrid search. Merge the real api_key from your encrypted config.

@@ -10,6 +10,7 @@ import {
   type Location,
 } from './organization.js';
 import { validateName } from './names.js';
+import { DAY_MS } from './duration.js';
 
 export const organizeSchema = z.object({
   action: z.enum(['create_folder', 'move_document', 'move_folder', 'set_projects']),
@@ -282,7 +283,7 @@ export function registerKnowledgeTools(
             description: args.description,
             overwrite: args.expected_revision !== undefined,
             expected_revision: args.expected_revision,
-            ttl_days: k.config.default_ttl_days,
+            ttl_days: k.config.default_ttl / DAY_MS,
           },
           identity,
         );
@@ -331,7 +332,7 @@ export function registerKnowledgeTools(
             overwrite: true,
             expected_revision: args.expected_revision,
             edits: args.edits,
-            ttl_days: k.config.default_ttl_days,
+            ttl_days: k.config.default_ttl / DAY_MS,
           },
           identity,
         );

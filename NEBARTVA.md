@@ -3,8 +3,9 @@
 The optional `nebartva` configuration enables signed requests for any agent
 approved by the authority. Configure an HTTPS `authority_url`, this service's
 `service_id`, dedicated `service_token` and `validation_token` secrets, and
-`timeout_seconds` (default 5). Agora has no agent allowlist and does not require
-Nebartva agents to appear in its local bearer-credential registry.
+`timeout` (a duration string such as `5s`, default `5s`, at most `30s`).
+Agora has no agent allowlist and does not require Nebartva agents to appear in
+its local bearer-credential registry.
 
 The service checks request attestations and grants online. The authenticated
 agent remains the owner of its artifacts. Separately configured bearer

@@ -25,9 +25,9 @@ public_origin: http://localhost:8700
 port: 8700
 data_dir: /data
 content_expiration_enabled: true
-default_ttl_days: 7
-max_ttl_days: 30
-staging_claim_minutes: 30
+default_ttl: 7d
+max_ttl: 30d
+staging_claim: 30m
 max_upload_mb: 1024
 allowed_extensions: [md, txt, html, css, js, json, csv, png, jpg, jpeg, gif,
                      webp, svg, mp4, webm, mp3, wav, pdf, zip, ico, woff, woff2]
@@ -48,7 +48,7 @@ describe('optional Kazi configuration', () => {
   }
   it('defaults refresh, timeout and web URL, allows private service addresses, and is absent by default', () => {
     expect(loadConfig(writeConfig(HAPPY)).kazi).toBeUndefined();
-    expect(loadConfig(writeConfig(withKazi())).kazi).toEqual({base_url:'http://192.0.2.18:9000',web_url:'http://192.0.2.18:9000',token_file:join(dir,'kazi-token'),refresh_seconds:300,timeout_ms:3000});
+    expect(loadConfig(writeConfig(withKazi())).kazi).toEqual({base_url:'http://192.0.2.18:9000',web_url:'http://192.0.2.18:9000',token_file:join(dir,'kazi-token'),refresh_interval:300_000,timeout:3000});
     expect(loadConfig(writeConfig(withKazi('  web_url: https://kazi.example.test/\n'))).kazi!.web_url).toBe('https://kazi.example.test');
   });
   it.each(['missing','empty','directory','whitespace'])('rejects %s token files before startup', (kind) => {
@@ -62,7 +62,7 @@ describe('optional Kazi configuration', () => {
     const yaml = withKazi().replace('http://192.0.2.18:9000/',url);
     expect(() => loadConfig(writeConfig(yaml))).toThrow(ConfigError);
   });
-  it.each(['  timeout_ms: 0','  refresh_seconds: -1','  web_url: file:///tmp/kazi','  unexpected: true'])('rejects invalid Kazi option: %s', (option) => {
+  it.each(['  timeout: 0s','  timeout: 61s','  refresh_interval: 300','  refresh_interval: 500ms','  timeout_ms: 3000','  refresh_seconds: 300','  web_url: file:///tmp/kazi','  unexpected: true'])('rejects invalid Kazi option: %s', (option) => {
     expect(() => loadConfig(writeConfig(withKazi(option)))).toThrow(ConfigError);
   });
   it('does not expose token contents through errors or returned config', () => {
@@ -80,9 +80,9 @@ describe('loadConfig happy path', () => {
     expect(cfg.port).toBe(8700);
     expect(cfg.data_dir).toBe('/data');
     expect(cfg.content_expiration_enabled).toBe(true);
-    expect(cfg.default_ttl_days).toBe(7);
-    expect(cfg.max_ttl_days).toBe(30);
-    expect(cfg.staging_claim_minutes).toBe(30);
+    expect(cfg.default_ttl).toBe(7 * 86_400_000);
+    expect(cfg.max_ttl).toBe(30 * 86_400_000);
+    expect(cfg.staging_claim).toBe(30 * 60_000);
     expect(cfg.max_upload_mb).toBe(1024);
     expect(cfg.allowed_extensions).toContain('woff2');
     expect(cfg.git.remote).toBe('');
@@ -105,9 +105,9 @@ agents:
     expect(cfg.port).toBe(8700);
     expect(cfg.data_dir).toBe('/data');
     expect(cfg.content_expiration_enabled).toBe(false);
-    expect(cfg.default_ttl_days).toBe(7);
-    expect(cfg.max_ttl_days).toBe(30);
-    expect(cfg.staging_claim_minutes).toBe(30);
+    expect(cfg.default_ttl).toBe(7 * 86_400_000);
+    expect(cfg.max_ttl).toBe(30 * 86_400_000);
+    expect(cfg.staging_claim).toBe(30 * 60_000);
     expect(cfg.max_upload_mb).toBe(1024);
     // allowed_extensions default is the list
     expect(cfg.allowed_extensions).toContain('md');
@@ -281,12 +281,12 @@ agents:
     ).toThrow(ConfigError);
   });
 
-  it('default_ttl_days out of range (0) throws ConfigError', () => {
+  it('default_ttl out of range (0d) throws ConfigError', () => {
     expect(() =>
       loadConfig(
         writeConfig(`
 public_origin: http://example.test
-default_ttl_days: 0
+default_ttl: 0d
 agents:
   a:
     token: aaaaaaaaaaaaaaaaaaaa
@@ -295,12 +295,12 @@ agents:
     ).toThrow(ConfigError);
   });
 
-  it('default_ttl_days out of range (31) throws ConfigError', () => {
+  it('default_ttl out of range (31d) throws ConfigError', () => {
     expect(() =>
       loadConfig(
         writeConfig(`
 public_origin: http://example.test
-default_ttl_days: 31
+default_ttl: 31d
 agents:
   a:
     token: aaaaaaaaaaaaaaaaaaaa
@@ -309,12 +309,12 @@ agents:
     ).toThrow(ConfigError);
   });
 
-  it('max_ttl_days out of range (31) throws ConfigError', () => {
+  it('max_ttl out of range (31d) throws ConfigError', () => {
     expect(() =>
       loadConfig(
         writeConfig(`
 public_origin: http://example.test
-max_ttl_days: 31
+max_ttl: 31d
 agents:
   a:
     token: aaaaaaaaaaaaaaaaaaaa
@@ -323,12 +323,12 @@ agents:
     ).toThrow(ConfigError);
   });
 
-  it('staging_claim_minutes must be > 0', () => {
+  it('staging_claim must be > 0', () => {
     expect(() =>
       loadConfig(
         writeConfig(`
 public_origin: http://example.test
-staging_claim_minutes: 0
+staging_claim: 0s
 agents:
   a:
     token: aaaaaaaaaaaaaaaaaaaa
@@ -362,15 +362,15 @@ agents:
     ).toThrow(ConfigError);
   });
 
-  it('default_ttl_days > max_ttl_days throws ConfigError (I2)', () => {
+  it('default_ttl > max_ttl throws ConfigError (I2)', () => {
     // Both individually in range (1..30) but the cross-field invariant is violated.
     let caught: ConfigError | undefined;
     try {
       loadConfig(
         writeConfig(`
 public_origin: http://example.test
-default_ttl_days: 20
-max_ttl_days: 10
+default_ttl: 20d
+max_ttl: 10d
 agents:
   a:
     token: aaaaaaaaaaaaaaaaaaaa
@@ -380,23 +380,23 @@ agents:
       caught = e as ConfigError;
     }
     expect(caught).toBeInstanceOf(ConfigError);
-    expect(caught!.issue).toContain('default_ttl_days');
-    expect(caught!.issue).toContain('max_ttl_days');
+    expect(caught!.issue).toContain('default_ttl');
+    expect(caught!.issue).toContain('max_ttl');
   });
 
-  it('default_ttl_days == max_ttl_days is accepted (boundary, I2)', () => {
+  it('default_ttl == max_ttl is accepted (boundary, I2)', () => {
     const cfg = loadConfig(
       writeConfig(`
 public_origin: http://example.test
-default_ttl_days: 15
-max_ttl_days: 15
+default_ttl: 15d
+max_ttl: 15d
 agents:
   a:
     token: aaaaaaaaaaaaaaaaaaaa
 `),
     );
-    expect(cfg.default_ttl_days).toBe(15);
-    expect(cfg.max_ttl_days).toBe(15);
+    expect(cfg.default_ttl).toBe(15 * 86_400_000);
+    expect(cfg.max_ttl).toBe(15 * 86_400_000);
   });
 
   it('unknown top-level key throws ConfigError naming the key (I4)', () => {
@@ -485,18 +485,50 @@ agents:
 });
 
 
+describe('duration keys', () => {
+  const minimal = (extra: string) => `
+public_origin: http://example.test
+agents:
+  a:
+    token: aaaaaaaaaaaaaaaaaaaa
+${extra}
+`;
+  it('converts each unit to milliseconds', () => {
+    const cfg = loadConfig(writeConfig(minimal('default_ttl: 2d\nmax_ttl: 3d\nstaging_claim: 90s')));
+    expect(cfg.default_ttl).toBe(2 * 86_400_000);
+    expect(cfg.max_ttl).toBe(3 * 86_400_000);
+    expect(cfg.staging_claim).toBe(90_000);
+    expect(loadConfig(writeConfig(minimal('max_ttl: 720h'))).max_ttl).toBe(30 * 86_400_000);
+    expect(loadConfig(writeConfig(minimal('staging_claim: 1500ms'))).staging_claim).toBe(1500);
+  });
+  it('accepts a whole-day TTL written in another unit', () => {
+    expect(loadConfig(writeConfig(minimal('default_ttl: 48h'))).default_ttl).toBe(2 * 86_400_000);
+  });
+  it.each(['default_ttl: 36h', 'default_ttl: 1h', 'max_ttl: 30d1h'])('rejects TTLs that are not whole days in 1d..30d: %s', (line) => {
+    expect(() => loadConfig(writeConfig(minimal(line)))).toThrow(ConfigError);
+  });
+  it.each(['staging_claim: 30', 'staging_claim: "30"', 'staging_claim: 1.5m', 'staging_claim: 1h30m',
+    'staging_claim: 30M', 'staging_claim: " 30m"', 'staging_claim: 30 m', 'staging_claim: 030m',
+    'staging_claim: -5m', 'staging_claim: 5w', 'staging_claim: 99999999999999999999d'])('rejects malformed duration %s', (line) => {
+    expect(() => loadConfig(writeConfig(minimal(line)))).toThrow(ConfigError);
+  });
+  it.each(['default_ttl_days: 7', 'max_ttl_days: 30', 'staging_claim_minutes: 30', 'static_base_url: http://content.test'])('rejects the retired key %s', (line) => {
+    expect(() => loadConfig(writeConfig(minimal(line)))).toThrow(ConfigError);
+  });
+});
+
 describe('static content origin', () => {
   it('accepts a separate HTTP(S) hostname and normalizes the origin', () => {
-    expect(loadConfig(writeConfig(HAPPY + '\nstatic_base_url: http://content.localhost:8700/')).static_base_url)
+    expect(loadConfig(writeConfig(HAPPY + '\nsites_public_origin: http://content.localhost:8700/')).sites_public_origin)
       .toBe('http://content.localhost:8700');
   });
   it.each(['http://localhost:9000', 'http://localhost', 'ftp://content.test',
     'http://user:secret@content.test', 'http://content.test/path',
     'http://content.test/?x=1', 'http://content.test/#hash'])('rejects unsafe origin %s', (origin) => {
-    expect(() => loadConfig(writeConfig(HAPPY + '\nstatic_base_url: ' + origin))).toThrow(ConfigError);
+    expect(() => loadConfig(writeConfig(HAPPY + '\nsites_public_origin: ' + origin))).toThrow(ConfigError);
   });
   it('rejects HTTPS downgrades', () => {
     expect(() => loadConfig(writeConfig(HAPPY.replace('http://localhost:8700', 'https://agora.test') +
-      '\nstatic_base_url: http://content.test'))).toThrow(ConfigError);
+      '\nsites_public_origin: http://content.test'))).toThrow(ConfigError);
   });
 });

@@ -9,6 +9,7 @@ import { z } from 'zod/v3';
 import { NebartvaSchema } from './nebartva.js';
 import { KaziSchema, readKaziToken } from './kazi.js';
 import { DEFAULT_ALLOWED_EXTENSIONS } from './names.js';
+import { DAY_MS, durationSchema } from './duration.js';
 
 /** Typed error carrying the config path and the human-readable issue. */
 export class ConfigError extends Error {
@@ -63,9 +64,11 @@ const ConfigSchema = z
         !u.password && u.pathname === '/' && !u.search && !u.hash;
     }, 'must be an HTTP(S) origin without credentials, path, query or fragment')
       .transform((value) => new URL(value).origin),
-    // Separate hostname: browser cookies ignore ports, so a different port
-    // alone is not an isolation boundary for uploaded JavaScript.
-    static_base_url: z.string().url().refine((value) => {
+    // Agora's second own origin, the static-site content host:
+    // scheme and host only. Separate hostname: browser cookies ignore ports,
+    // so a different port alone is not an isolation boundary for uploaded
+    // JavaScript.
+    sites_public_origin: z.string().url().refine((value) => {
       const u = new URL(value);
       return ['http:', 'https:'].includes(u.protocol) && !u.username &&
         !u.password && u.pathname === '/' && !u.search && !u.hash;
@@ -76,9 +79,11 @@ const ConfigSchema = z
     // Content retention is permanent unless operators explicitly opt into TTL
     // enforcement. Staging upload handles keep their separate short lifetime.
     content_expiration_enabled: z.boolean().default(false),
-    default_ttl_days: z.number().int().min(1).max(30).default(7),
-    max_ttl_days: z.number().int().min(1).max(30).default(30),
-    staging_claim_minutes: z.number().int().positive().default(30),
+    // durations, parsed to milliseconds. Artifact TTLs are whole days
+    // (publishers pass `ttl_days`), 1d..30d.
+    default_ttl: durationSchema({ min: DAY_MS, max: 30 * DAY_MS, multipleOf: DAY_MS }).default('7d'),
+    max_ttl: durationSchema({ min: DAY_MS, max: 30 * DAY_MS, multipleOf: DAY_MS }).default('30d'),
+    staging_claim: durationSchema({ min: 1 }).default('30m'),
     max_upload_mb: z.number().int().positive().default(1024),
     // Non-empty; config REPLACES (not merges) the default whitelist.
     allowed_extensions: z
@@ -107,18 +112,18 @@ const ConfigSchema = z
     }).strict().optional(),
   })
   .strict()
-  // A default TTL above the max would make every default-TTL publish invalid.
   .refine((c) => {
-    if (!c.static_base_url) return true;
+    if (!c.sites_public_origin) return true;
     try {
-      const main = new URL(c.public_origin), content = new URL(c.static_base_url);
+      const main = new URL(c.public_origin), content = new URL(c.sites_public_origin);
       return main.hostname !== content.hostname &&
         (main.protocol !== 'https:' || content.protocol === 'https:');
     } catch { return false; }
-  }, { path: ['static_base_url'], message: 'must use a different hostname from public_origin and HTTPS when public_origin uses HTTPS' })
-  .refine((c) => c.default_ttl_days <= c.max_ttl_days, {
-    path: ['default_ttl_days'],
-    message: 'default_ttl_days must be <= max_ttl_days',
+  }, { path: ['sites_public_origin'], message: 'must use a different hostname from public_origin and HTTPS when public_origin uses HTTPS' })
+  // A default TTL above the max would make every default-TTL publish invalid.
+  .refine((c) => c.default_ttl <= c.max_ttl, {
+    path: ['default_ttl'],
+    message: 'default_ttl must be <= max_ttl',
   });
 
 export type Config = z.infer<typeof ConfigSchema>;

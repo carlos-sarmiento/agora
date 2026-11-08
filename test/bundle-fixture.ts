@@ -31,14 +31,14 @@ export async function startBundleFixture(
     repoDir = join(root, "repo");
   await mkdir(repoDir);
   const config: Config = {
-    static_base_url: opts.staticServing ? "http://localhost" : undefined,
+    sites_public_origin: opts.staticServing ? "http://localhost" : undefined,
     public_origin: opts.publicUrl ?? "http://localhost",
     port: 8700,
     data_dir: root,
     content_expiration_enabled: false,
-    default_ttl_days: 7,
-    max_ttl_days: 30,
-    staging_claim_minutes: 30,
+    default_ttl: 7 * 86_400_000,
+    max_ttl: 30 * 86_400_000,
+    staging_claim: 30 * 60_000,
     max_upload_mb: 32,
     allowed_extensions: [...DEFAULT_ALLOWED_EXTENSIONS],
     git: { remote: "", branch: "master", ssh_key_path: "" },
@@ -59,7 +59,7 @@ export async function startBundleFixture(
   await store.rebuildIndex();
   const staging = new Staging({
     stagingDir: join(root, "staging"),
-    claimMinutes: 30,
+    claimMs: 30 * 60_000,
     now,
   });
   await staging.reload();
@@ -292,7 +292,7 @@ document.fonts.load('16px Fixture').then(f=>{document.getElementById('font').tex
   const base = `http://127.0.0.1:${outer.port}`;
   if (!opts.publicUrl) config.public_origin = base;
   const staticBase = `http://localhost:${outer.port}`;
-  if (opts.staticServing) config.static_base_url = staticBase;
+  if (opts.staticServing) config.sites_public_origin = staticBase;
   return {
     base,
     staticBase,
