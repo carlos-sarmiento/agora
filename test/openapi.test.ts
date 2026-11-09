@@ -4,6 +4,7 @@ import { AgoraTransfers } from '../src/file-transfers.js';
 import { Staging } from '../src/staging.js';
 import { DEFAULT_ALLOWED_EXTENSIONS } from '../src/names.js';
 import type { Config } from '../src/config.js';
+import { NebartvaSchema } from '../src/nebartva.js';
 import { buildApp, OPENAPI_PATH } from '../src/server.js';
 import { openApiDocument } from '../src/openapi.js';
 import { makeHarness, type Harness } from './harness.js';
@@ -19,7 +20,7 @@ beforeEach(async () => {
     max_ttl: 30 * 86_400_000, default_ttl: 7 * 86_400_000, staging_claim: 30 * 60_000,
     allowed_extensions: [...DEFAULT_ALLOWED_EXTENSIONS], agents: [{ name: 'codex', token: 'codex-token-12345678' }],
     browser: { issuer: 'https://id.example.test', trusted_proxy_ips: ['127.0.0.1'], allowed_groups: ['admins'] },
-    nebartva: { authority_url: 'https://authority.fixture.test', service_id: 'agora', service_token: 's'.repeat(32), validation_token: 'v'.repeat(32), timeout: 5_000 },
+    nebartva: NebartvaSchema.parse({ authority_url: 'https://authority.fixture.test', service_id: 'agora', service_token: 's'.repeat(32), validation_token: 'v'.repeat(32), timeout: '5s' }),
   } as Config;
   transfers = await AgoraTransfers.create(config);
   ({ app } = buildApp({ config, store: h.store, gitops: h.gitops, staging: new Staging({ stagingDir: `${h.root}/legacy`, claimMs: 30 * 60_000, now: Date.now }), repoDir: h.repoDir, now: Date.now, version: '2026.11.5', transfers }));

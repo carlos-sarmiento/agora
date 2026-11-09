@@ -7,11 +7,12 @@ import { registerKnowledgeRoutes } from './routes/knowledge.js';
 // (both bearer-guarded), the P4 web viewer/dashboard routes (routes/web.ts,
 // §5.10), and the P5 special routes + /healthz, which live in web.ts.
 
-import { isMcpDiscovery, authorizeVerified, AuthorizationError, requireCallbackCredential, RevocationNoticeSchema, signedDigest, uniqueHeader, validateGrant } from './nebartva.js';
-import { bodyLimit } from 'hono/body-limit';
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { agoraValidationPolicy, receivedBodyDigest, verifiedAccess } from './nebartva.js';
+import { Authorizer, MAX_BODY_LIMIT, REVOCATIONS_PATH, VALIDATE_PATH, headerValues as attestationValues, revocationHandler, validationHandler, type Verified } from '@oripoto/nebartva-resource';
+import { getVerified, honoHeaders, nebartva, runHonoCallback } from '@oripoto/nebartva-resource/hono';
+import { timingSafeEqual } from 'node:crypto';
 import { Hono } from 'hono';
-import type { Context, MiddlewareHandler } from 'hono';
+import type { MiddlewareHandler } from 'hono';
 import type { HttpBindings } from '@hono/node-server';
 import type { Config } from './config.js';
 import type { GitOps } from './gitops.js';
@@ -37,7 +38,7 @@ function ownHosts(config: Config): string[] {
   return hosts;
 }
 
-export type AppEnv = { Bindings: HttpBindings; Variables: { identity: string; verified?: VerifiedAccess; human?: boolean; humanName?: string; csrfBinding?: CsrfBinding; rawArtifact?: boolean; staticOrigin?: boolean; uploadDigest?: string } };
+export type AppEnv = { Bindings: HttpBindings; Variables: { identity: string; verified?: VerifiedAccess; human?: boolean; humanName?: string; csrfBinding?: CsrfBinding; rawArtifact?: boolean; staticOrigin?: boolean; nebartva?: Verified } };
 
 export interface ServerDeps {
   transfers?: AgoraTransfers;
@@ -72,25 +73,20 @@ export const NODE_SERVER_OPTIONS = { maxHeaderSize: 64 * 1024 } as const;
  */
 export function makeBearerAuth(config: Config): MiddlewareHandler<AppEnv> {
   const agents = config.agents.map((a) => ({ name: a.name, buf: Buffer.from(a.token, 'utf8') }));
+  // A request carrying Nebartva-Request is verified online by the shared
+  // package (identity from the authority's verified principal, grant-free MCP
+  // discovery, `agora.access` otherwise) and never falls back to a bearer token.
+  const signed = config.nebartva ? nebartva<AppEnv>(new Authorizer(config.nebartva), {
+    rejectOtherCredentials: true, bodyLimit: MAX_BODY_LIMIT,
+  }) : undefined;
   return async (c, next) => {
-    try {
-      const attestation = uniqueHeader(c, 'nebartva-request');
-      if (config.nebartva && attestation) {
-        if (['authorization', 'cookie', 'agent-session'].some(name => c.req.header(name) !== undefined))
-          throw new AuthorizationError(401, 'Mixed agent credentials are forbidden');
-        const upload = c.req.path === '/upload';
-        const body = upload ? Buffer.alloc(0) : Buffer.from(await c.req.arrayBuffer());
-        const digest = upload ? signedDigest(attestation) : createHash('sha256').update(body).digest('base64url');
-        const access = await authorizeVerified(config.nebartva, c, digest, !upload && isMcpDiscovery(c.req.method, c.req.path, body));
-        c.set('identity', access.agentId);
-        c.set('verified', access);
-        if (upload) c.set('uploadDigest', digest);
+    if (signed && attestationValues(honoHeaders(c), 'nebartva-request').length > 0) {
+      return signed(c, async () => {
+        const verified = getVerified(c);
+        c.set('identity', verified.agentId);
+        c.set('verified', verifiedAccess(verified));
         await next();
-        return;
-      }
-    } catch (error) {
-      if (error instanceof AuthorizationError) return c.json({ error: error.message }, error.status);
-      return c.json({ error: 'Invalid signed request' }, 401);
+      });
     }
     const header = c.req.header('authorization') ?? '';
     const m = /^Bearer (.+)$/.exec(header);
@@ -112,8 +108,8 @@ export function makeBearerAuth(config: Config): MiddlewareHandler<AppEnv> {
 }
 
 // Standard Nebartva callbacks on the public origin root.
-const WELL_KNOWN_VALIDATE_PATH = '/.well-known/nebartva/validate';
-const WELL_KNOWN_REVOCATIONS_PATH = '/.well-known/nebartva/revocations';
+const WELL_KNOWN_VALIDATE_PATH = VALIDATE_PATH;
+const WELL_KNOWN_REVOCATIONS_PATH = REVOCATIONS_PATH;
 /** The public OpenAPI document; it needs no credential at all. */
 export const OPENAPI_PATH = '/.well-known/openapi.json';
 /** Exact paths that skip browser and bearer authentication; each handler checks its own credential. */
@@ -212,29 +208,12 @@ export function buildApp(deps: ServerDeps): BuiltApp {
     }
     if (config.browser) c.header('Cache-Control','private, no-store');
   });
-  const validateCallback = async (c: Context<AppEnv>) => {
-    if (!config.nebartva) return c.json({ valid: false }, 404);
-    try { return c.json(validateGrant(config.nebartva, uniqueHeader(c, 'authorization'), await c.req.json())); }
-    catch (error) {
-      if (error instanceof AuthorizationError) return c.json({ error: error.message }, error.status);
-      return c.json({ valid: false }, 400);
-    }
-  };
-  app.post(WELL_KNOWN_VALIDATE_PATH, bodyLimit({ maxSize: 65536 }), validateCallback);
   // Agora checks grants online on every request, so a revocation push needs no
-  // local state: authenticate it, check its shape, and acknowledge it.
-  app.post(WELL_KNOWN_REVOCATIONS_PATH, bodyLimit({ maxSize: 16384 }), async (c) => {
-    if (!config.nebartva) return c.json({ error: 'not found' }, 404);
-    try { requireCallbackCredential(config.nebartva, uniqueHeader(c, 'authorization')); }
-    catch (error) {
-      if (error instanceof AuthorizationError) return c.json({ error: error.message }, error.status);
-      throw error;
-    }
-    let notice: unknown;
-    try { notice = await c.req.json(); } catch { return c.json({ error: 'invalid revocation' }, 400); }
-    if (!RevocationNoticeSchema.safeParse(notice).success) return c.json({ error: 'invalid revocation' }, 400);
-    return c.body(null, 204);
-  });
+  // local state: the package authenticates it, checks its shape, and answers 204.
+  const validate = config.nebartva ? validationHandler(config.nebartva, agoraValidationPolicy) : undefined;
+  const revoke = config.nebartva ? revocationHandler(config.nebartva) : undefined;
+  app.post(WELL_KNOWN_VALIDATE_PATH, (c) => validate ? runHonoCallback(validate, c) : c.json({ valid: false }, 404));
+  app.post(WELL_KNOWN_REVOCATIONS_PATH, (c) => revoke ? runHonoCallback(revoke, c) : c.json({ error: 'not found' }, 404));
   for (const path of [WELL_KNOWN_VALIDATE_PATH, WELL_KNOWN_REVOCATIONS_PATH]) {
     app.all(path, (c) => c.json({ error: 'method not allowed' }, 405, { Allow: 'POST' }));
   }
@@ -260,7 +239,8 @@ export function buildApp(deps: ServerDeps): BuiltApp {
     registerHono(app, deps.transfers.engine, {
       request: context => ({ context: context as import('hono').Context<AppEnv> }),
       pathQuery: context => (context.env?.incoming?.url as string | undefined) ?? new URL(context.req.url).pathname + new URL(context.req.url).search,
-      claimedBodyDigest: context => signedDigest(uniqueHeader(context as import('hono').Context<AppEnv>, 'nebartva-request') ?? ''),
+      // Computed from the received chunk, never read from the attestation.
+      claimedBodyDigest: receivedBodyDigest,
     });
     app.post('/upload', c => c.json({ error: 'retired', message: 'Use files_prepare_upload and nebartva-http upload' }, 410));
   } else registerUploadRoute(app, bearerAuth, { config, staging, now });

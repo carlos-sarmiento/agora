@@ -6,6 +6,7 @@ import { AgoraTransfers } from '../src/file-transfers.js';
 import { Staging } from '../src/staging.js';
 import { DEFAULT_ALLOWED_EXTENSIONS } from '../src/names.js';
 import type { Config } from '../src/config.js';
+import { NebartvaSchema } from '../src/nebartva.js';
 import { buildApp } from '../src/server.js';
 import { makeHarness, type Harness } from './harness.js';
 
@@ -22,7 +23,7 @@ beforeEach(async () => {
     max_ttl: 30 * 86_400_000, default_ttl: 7 * 86_400_000, staging_claim: 30 * 60_000,
     allowed_extensions: [...DEFAULT_ALLOWED_EXTENSIONS], agents: [{ name: 'codex', token: 'codex-token-12345678' }],
     browser: { issuer: 'https://id.example.test', trusted_proxy_ips: ['127.0.0.1'], allowed_groups: ['admins'] },
-    nebartva: { authority_url: 'https://authority.fixture.test', service_id: 'agora', service_token: 's'.repeat(32), validation_token: 'v'.repeat(32), timeout: 5_000 },
+    nebartva: NebartvaSchema.parse({ authority_url: 'https://authority.fixture.test', service_id: 'agora', service_token: 's'.repeat(32), validation_token: 'v'.repeat(32), timeout: '5s' }),
   } as Config;
   transfers = await AgoraTransfers.create(config);
   ({ app } = buildApp({ config, store: h.store, gitops: h.gitops, staging: new Staging({ stagingDir: `${h.root}/legacy`, claimMs: 30 * 60_000, now: Date.now }), repoDir: h.repoDir, now: Date.now, version: '2026.11.5', transfers }));
@@ -39,10 +40,20 @@ describe.each(['/.well-known/nebartva/validate'])('validation callback at %s', (
     const response = await post(path, grant, VALIDATION);
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ valid: true, canonical_type: 'agora.access' });
-    expect(await (await post(path, { ...grant, requested: { scope: 'session', standing: true } }, VALIDATION)).json()).toEqual({ valid: false });
+    expect(await (await post(path, { ...grant, requested: { scope: 'session', standing: false, ttl_seconds: 600 } }, VALIDATION)).json()).toEqual({ valid: false, rejection_code: 'scope_unsupported' });
+    expect(await (await post(path, { ...grant, type: 'agora.admin' }, VALIDATION)).json()).toEqual({ valid: false, rejection_code: 'capability_invalid' });
+    // Malformed requests are answered with a code before the policy runs.
+    for (const body of ['{not json', '[]', JSON.stringify({ ...grant, extra: true }), JSON.stringify({ ...grant, requested: { scope: 'session', standing: true } })])
+      expect(await (await post(path, body, VALIDATION)).json()).toEqual({ valid: false, rejection_code: 'request_invalid' });
   });
-  it.each([undefined, 'Bearer ' + 'w'.repeat(32), 'Bearer codex-token-12345678'])('rejects credential %s', async (authorization) => {
-    expect((await post(path, grant, authorization)).status).toBe(401);
+  it('checks the credential before reading the body and caps the body at 64 KiB', async () => {
+    expect((await post(path, 'x'.repeat(70_000))).status).toBe(401);
+    expect((await post(path, { ...grant, payload: { resource: 'x'.repeat(70_000) } }, VALIDATION)).status).toBe(413);
+  });
+  it.each([undefined, 'Bearer ' + 'w'.repeat(32), 'Bearer codex-token-12345678', 'Bearer ' + 's'.repeat(32)])('rejects credential %s', async (authorization) => {
+    const response = await post(path, grant, authorization);
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: 'callback_unauthorized' });
   });
 });
 

@@ -13,14 +13,17 @@ import type { Config } from './config.js';
 import type { AppEnv } from './server.js';
 import type { Store } from './store.js';
 import { uniqueZipFolder } from './gallery.js';
-import { authorizeVerified, AuthorizationError } from './nebartva.js';
+import { Authorizer } from '@oripoto/nebartva-resource';
+import { honoFacts } from '@oripoto/nebartva-resource/hono';
+import { transferFailure, verifiedAccess } from './nebartva.js';
 import { normalizeName, validateName, validateProject, RESERVED_PROJECT_NAMES, extOf, mimeFor } from './names.js';
 
 export interface TransferRequest { context: Context<AppEnv>; verified?: VerifiedAccess }
 export interface ClaimedUpload { binPath: string; claimedPath: string; sizeBytes: number }
 export interface TransferInput { id: string; operation: string; context: JsonObject }
 export interface DomainResult { isError?: boolean; content: { type: 'text'; text: string }[] }
-const AUTHORIZATION = { type: 'agora.access', payload: { resource: 'agora' }, scope: 'session', allow_agent_fallback: true };
+// The canonical requirement stored with each transfer: Agora's one capability.
+const AUTHORIZATION = { type: 'agora.access', payload: { resource: 'agora' } };
 
 function operation(id: string, fields: string[], direction: 'upload' | 'download', maximum: number): Operation {
   const properties = Object.fromEntries(fields.map(key => [key, key === 'kind'
@@ -46,8 +49,9 @@ export class AgoraTransfers {
     if (!config.nebartva) throw new Error('Nebartva configuration is required for file transfers');
     const workspace = await privateWorkspace(join(config.data_dir, 'domain-transfers'));
     const maximum = config.max_upload_mb * 1024 * 1024;
+    const authorizer = new Authorizer(config.nebartva);
     const engine = await TransferStore.create<TransferRequest>({
-      directory: join(config.data_dir, 'file-transfers'), serviceId: config.nebartva.service_id, origin: config.public_origin,
+      directory: join(config.data_dir, 'file-transfers'), serviceId: config.nebartva.serviceId, origin: config.public_origin,
       limits: { maxFileBytes: maximum },
       operations: [
         operation('agora.artifact.publish', ['project', 'name', 'kind'], 'upload', maximum),
@@ -62,11 +66,14 @@ export class AgoraTransfers {
         // its trusted request-local decision; transfer HTTP always authenticates anew.
         if (!binding && request.verified) return request.verified;
         if (!binding) throw new TransferFailure('unauthenticated', 'Verified Nebartva session required');
-        try { return await authorizeVerified(config.nebartva!, request.context, binding.body_sha256, requirement === null); }
-        catch (error) {
-          if (error instanceof AuthorizationError) throw new TransferFailure(error.status === 401 ? 'unauthenticated' : error.status === 403 ? 'permission_denied' : 'unavailable', error.message);
-          throw error;
-        }
+        // The binding's digest is the engine's own (computed from the received
+        // chunk); the engine hashes the bytes it consumes again before committing.
+        const facts = honoFacts(request.context, { bodySha256: binding.body_sha256 });
+        try {
+          return verifiedAccess(requirement === null
+            ? await authorizer.authenticate(facts)
+            : await authorizer.authorize(facts, { capability: authorizer.defaultCapability() }));
+        } catch (error) { throw transferFailure(error); }
       } },
     });
     // Domain copies are disposable; shared claims remain authoritative on restart.

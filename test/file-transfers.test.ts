@@ -11,6 +11,7 @@ import { buildMcpServer } from '../src/mcp-tools.js';
 import { Staging } from '../src/staging.js';
 import { DEFAULT_ALLOWED_EXTENSIONS } from '../src/names.js';
 import type { Config } from '../src/config.js';
+import { NebartvaSchema } from '../src/nebartva.js';
 import { buildApp, type AppEnv } from '../src/server.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -28,7 +29,7 @@ beforeEach(async () => {
   config = { port: 8700, content_expiration_enabled: false, git: { remote: '', branch: 'master', ssh_key_path: '' }, data_dir: h.root, public_origin: 'https://agora.fixture.test', max_upload_mb: 4,
     max_ttl: 30 * 86_400_000, default_ttl: 7 * 86_400_000, staging_claim: 30 * 60_000,
     allowed_extensions: [...DEFAULT_ALLOWED_EXTENSIONS], agents: [],
-    nebartva: { authority_url: 'https://authority.fixture.test', service_id: 'agora', service_token: 's'.repeat(32), validation_token: 'v'.repeat(32), timeout: 5_000 },
+    nebartva: NebartvaSchema.parse({ authority_url: 'https://authority.fixture.test', service_id: 'agora', service_token: 's'.repeat(32), validation_token: 'v'.repeat(32), timeout: '5s' }),
   } as Config;
   transfers = await AgoraTransfers.create(config);
   vi.spyOn(transfers.engine.options.authority, 'authorize').mockImplementation(async input => input.verified!);
@@ -155,6 +156,39 @@ it('fails closed when Nebartva is configured without the engine and retires only
   expect(response.status).toBe(401);
 });
 
+it('authorizes a transfer PUT with the digest of the received chunk, never one read from the attestation', async () => {
+  vi.restoreAllMocks(); // use the real authority adapter with a synthetic authority
+  const bytes = Buffer.from('original chunk');
+  const descriptor = await transfers.engine.prepareUpload(request, { operation: 'agora.artifact.publish', context: { project: 'demo', name: 'note.txt', kind: 'auto' }, filename: 'note.txt', mime_type: 'text/plain', size_bytes: bytes.length, sha256: sha256(bytes) });
+  // The synthetic authority allows only an observed request bound to the original bytes.
+  const observed: { body_sha256: string; path_query: string }[] = [];
+  const authority = vi.fn(async (_url: string, init: RequestInit) => {
+    const body = JSON.parse(init.body as string);
+    observed.push(body.observed_request);
+    expect(body.capability).toEqual({ type: 'agora.access', payload: { resource: 'agora' }, scope: 'session' });
+    return new Response(JSON.stringify(body.observed_request.body_sha256 === sha256(bytes)
+      ? { version: 'nebartva.request-authorization.v1', allowed: true, grant_id: 'grant', scope: 'agent', expires_at: null, retry: false,
+        principal: { agent_id: 'fixture', runtime_id: 'runtime-fixture', session_fingerprint: 'fixture-session' } }
+      : { version: 'nebartva.request-authorization.v1', allowed: false, reason: 'request_mismatch', retry: false, expires_at: null }));
+  });
+  vi.stubGlobal('fetch', authority);
+  try {
+    const { app } = buildApp({ config, store: h.store, staging: new Staging({ stagingDir: `${h.root}/legacy`, claimMs: 30 * 60_000, now: Date.now }), gitops: h.gitops, repoDir: h.repoDir, now: Date.now, version: '2026.11.5', transfers });
+    const put = (body: Buffer) => app.request(`/mcp/transfers/${descriptor.transfer_id}/content`, { method: 'PUT', body,
+      headers: { 'Nebartva-Request': 'opaque.attestation.claiming-the-original', 'Content-Type': 'application/octet-stream' } });
+    const tampered = await put(Buffer.from('tampered chunk'));
+    expect(tampered.status).toBe(403);
+    expect(observed[0]).toMatchObject({ body_sha256: sha256(Buffer.from('tampered chunk')), path_query: `/mcp/transfers/${descriptor.transfer_id}/content` });
+    expect((await transfers.engine.status(request, descriptor.transfer_id)).status).not.toBe('ready');
+    const good = await put(bytes);
+    expect(good.status).toBe(200);
+    expect(observed[1]!.body_sha256).toBe(sha256(bytes));
+    expect((await transfers.engine.status(request, descriptor.transfer_id)).status).toBe('ready');
+    const oversized = await put(Buffer.alloc(8 * 1024 * 1024 + 1));
+    expect(oversized.status).toBe(413);
+    expect(authority).toHaveBeenCalledTimes(2);
+  } finally { vi.unstubAllGlobals(); }
+});
 it('preserves a trusted textual HTTPS origin, including host casing and explicit default port', async () => {
   const directory = `${h.root}/alternate`;
   await mkdir(directory, { mode: 0o700 });

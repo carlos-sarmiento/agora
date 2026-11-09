@@ -28,11 +28,27 @@ describe('parseDuration', () => {
 describe('nested duration keys', () => {
   const nebartva = { authority_url: 'https://nebartva.test', service_id: 'agora', service_token: 's'.repeat(32), validation_token: 'v'.repeat(32) };
   it('defaults the Nebartva timeout to 5s and bounds it to 30s', () => {
-    expect(NebartvaSchema.parse(nebartva).timeout).toBe(5_000);
-    expect(NebartvaSchema.parse({ ...nebartva, timeout: '30s' }).timeout).toBe(30_000);
-    expect(NebartvaSchema.parse({ ...nebartva, timeout: '250ms' }).timeout).toBe(250);
+    expect(NebartvaSchema.parse(nebartva).timeoutMs).toBe(5_000);
+    expect(NebartvaSchema.parse({ ...nebartva, timeout: '30s' }).timeoutMs).toBe(30_000);
+    expect(NebartvaSchema.parse({ ...nebartva, timeout: '250ms' }).timeoutMs).toBe(250);
     for (const bad of ['31s', '0s', 5, '5']) expect(NebartvaSchema.safeParse({ ...nebartva, timeout: bad }).success).toBe(false);
     expect(NebartvaSchema.safeParse({ ...nebartva, timeout_seconds: 5 }).success).toBe(false);
+  });
+  it('accepts token files and keeps the service ID agora', async () => {
+    const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
+    const { join } = await import('node:path');
+    const { tmpdir } = await import('node:os');
+    const directory = await mkdtemp(join(tmpdir(), 'agora-nebartva-'));
+    try {
+      await writeFile(join(directory, 'service'), 's'.repeat(32) + '\n');
+      await writeFile(join(directory, 'validation'), 'v'.repeat(32));
+      const { service_token: _s, validation_token: _v, ...files } = nebartva;
+      const config = NebartvaSchema.parse({ ...files, service_token_file: join(directory, 'service'), validation_token_file: join(directory, 'validation') });
+      expect(config.serviceToken.reveal()).toBe('s'.repeat(32));
+      expect(JSON.stringify(config)).not.toContain('s'.repeat(32));
+    } finally { await rm(directory, { recursive: true, force: true }); }
+    expect(NebartvaSchema.safeParse({ ...nebartva, service_id: 'other' }).success).toBe(false);
+    expect(NebartvaSchema.safeParse({ ...nebartva, authority_url: 'http://nebartva.test' }).success).toBe(false);
   });
   it('parses Kazi refresh_interval and timeout', () => {
     const kazi = { base_url: 'http://kazi.test', token_file: '/run/token' };

@@ -73,6 +73,12 @@ export const openApiDocument = {
               "application/json": {}
             }
           },
+          "413": {
+            "description": "Body over 64 KiB.",
+            "content": {
+              "application/json": {}
+            }
+          },
           "404": {
             "description": "Nebartva is not configured.",
             "content": {

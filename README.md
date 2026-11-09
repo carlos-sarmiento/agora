@@ -185,9 +185,10 @@ Uncertain publication claims must not be retried automatically.
 
 Deployment requires an exact public HTTPS `public_origin` and native signed ingress
 for `/mcp` and `/mcp/transfers/*`. Forward paths, queries, attestation headers and
-bodies unchanged. Transfer routes perform fresh online authorization before
-reading bytes and reject bearer/cookie credentials; a browser login redirect
-must not intercept them. Existing human viewer authentication remains separate.
+bodies unchanged. Transfer routes buffer at most one 8 MiB chunk, hash the
+received bytes, and perform fresh online authorization with that digest before
+staging anything; they reject bearer/cookie credentials, and a browser login
+redirect must not intercept them. Existing human viewer authentication remains separate.
 The existing `agora.access` grant and configured `nebartva.service_id` audience
 apply to all five operations.
 
