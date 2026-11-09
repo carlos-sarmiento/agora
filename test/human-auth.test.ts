@@ -10,6 +10,7 @@ import { Staging } from '../src/staging.js';
 import { DEFAULT_ALLOWED_EXTENSIONS } from '../src/names.js';
 import type { Config } from '../src/config.js';
 import { displayName, parseGroups } from '../src/human-auth.js';
+import { CSRF_TTL_MS, CsrfTokens } from '../src/csrf.js';
 import { startBundleFixture } from './bundle-fixture.js';
 
 const ISSUER = 'https://id.example.test';
@@ -30,16 +31,16 @@ function human(overrides: Record<string, string | string[] | undefined> = {}): O
 }
 
 /** Raw HTTP so tests control Host and can repeat a header on the wire. */
-function send(port: number, path: string, headers: OutgoingHttpHeaders, host = `127.0.0.1:${port}`) {
+function send(port: number, path: string, headers: OutgoingHttpHeaders, host = `127.0.0.1:${port}`, method = 'GET', body?: string) {
   return new Promise<{ status: number; body: string; headers: Record<string, unknown> }>((resolve, reject) => {
-    const req = httpRequest({ host: '127.0.0.1', port, path, method: 'GET', headers: { host, ...headers } }, (res) => {
+    const req = httpRequest({ host: '127.0.0.1', port, path, method, headers: { host, ...headers } }, (res) => {
       const parts: Buffer[] = [];
       res.on('data', (part) => parts.push(Buffer.from(part)));
       res.on('end', () => resolve({ status: res.statusCode!, body: Buffer.concat(parts).toString('utf8'), headers: res.headers }));
       res.on('error', reject);
     });
     req.on('error', reject);
-    req.end();
+    req.end(body);
   });
 }
 
@@ -215,20 +216,111 @@ describe('gateway human admission', () => {
     expect((await send(port, '/.well-known/openapi.json', {})).status).toBe(200);
   });
 
+  async function csrfToken(headers: OutgoingHttpHeaders = human()): Promise<string> {
+    const response = await send(port, '/api/csrf', headers);
+    expect(response.status).toBe(200);
+    expect(response.headers['cache-control']).toBe('private, no-store');
+    return (JSON.parse(response.body) as { csrf_token: string }).csrf_token;
+  }
+  async function write(headers: OutgoingHttpHeaders, folder = 'rooms', host = `127.0.0.1:${port}`, targetPort = port) {
+    return send(targetPort, '/api/organization', {
+      origin: `http://${host}`, 'content-type': 'application/json', ...headers,
+    }, host, 'POST', JSON.stringify({ action: 'create_folder', project: 'home', folder }));
+  }
+
   it('records human:<subject> with the decoded name for library writes', async () => {
-    const write = (headers: OutgoingHttpHeaders) => new Promise<number>((resolve, reject) => {
-      const body = JSON.stringify({ action: 'create_folder', project: 'home', folder: 'rooms' });
-      const req = httpRequest({ host: '127.0.0.1', port, path: '/api/organization', method: 'POST', headers: {
-        host: `127.0.0.1:${port}`, origin: `http://127.0.0.1:${port}`, 'content-type': 'application/json', ...headers,
-      } }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode!)); });
-      req.on('error', reject);
-      req.end(body);
-    });
-    expect(await write(human({ 'remote-groups': 'users' }))).toBe(403);
-    expect(await write(human({ 'remote-name': 'Jos%C3%A9%20Q.', 'remote-email': 'unverified@example.test' }))).toBe(200);
+    expect((await write(human({ 'remote-groups': 'users' }))).status).toBe(403);
+    const named = human({ 'remote-name': 'Jos%C3%A9%20Q.', 'remote-email': 'unverified@example.test' });
+    const response = await write({ ...named, 'x-csrf-token': await csrfToken(named) });
+    expect(response.status).toBe(200);
+    expect(response.headers['cache-control']).toBe('private, no-store');
     const message = h.lastCommitMessage();
     expect(message).toBe(`organize: by human:${SUBJECT} (José Q.)`);
     expect(message).not.toContain('unverified@example.test');
+  });
+
+  describe('session-bound CSRF tokens', () => {
+    const forbiddenWrite = async (headers: OutgoingHttpHeaders, error = 'csrf_token_invalid',
+      host = `127.0.0.1:${port}`) => {
+      const before = h.repoRev();
+      const response = await write(headers, 'must-not-exist', host);
+      expect(response.status).toBe(403);
+      expect(JSON.parse(response.body)).toEqual({ error });
+      expect(response.headers['cache-control']).toBe('private, no-store');
+      expect(h.repoRev()).toBe(before);
+    };
+
+    it('issues tokens only to verified humans in an allowed group', async () => {
+      expect((await send(port, '/api/csrf', {})).status).toBe(401);
+      expect((await send(port, '/api/csrf', human({ 'remote-groups': 'users' }))).status).toBe(403);
+      expect((await send(port, '/api/csrf', { authorization: `Bearer ${TOKEN}` })).status).toBe(403);
+      const body = JSON.parse((await send(port, '/api/csrf', human())).body);
+      expect(body.header).toBe('x-csrf-token');
+      expect(body.csrf_token).toMatch(/^[0-9]+\.[A-Za-z0-9_-]{43}$/);
+    });
+
+    it('accepts a token for the same session and rejects a missing or tampered one', async () => {
+      const token = await csrfToken();
+      await forbiddenWrite(human());
+      await forbiddenWrite(human({ 'x-csrf-token': '' }));
+      await forbiddenWrite(human({ 'x-csrf-token': [token, token] }));
+      const mac = token.split('.')[1]!;
+      const flipped = (mac[0] === 'A' ? 'B' : 'A') + mac.slice(1);
+      await forbiddenWrite(human({ 'x-csrf-token': token.split('.')[0] + '.' + flipped }));
+      await forbiddenWrite(human({ 'x-csrf-token': `${Number(token.split('.')[0]) + 60}.${mac}` }));
+      expect((await write(human({ 'x-csrf-token': token }))).status).toBe(200);
+      // A token stays valid for further writes in the same session until it expires.
+      expect((await write(human({ 'x-csrf-token': token }), 'second')).status).toBe(200);
+    });
+
+    it('rejects tokens from another login session, human, or origin', async () => {
+      const token = await csrfToken();
+      await forbiddenWrite(human({ 'remote-session': 'another-session', 'x-csrf-token': token }));
+      await forbiddenWrite(human({ 'remote-user': '11111111-2222-4333-8444-555555555555', 'x-csrf-token': token }));
+      // The same listener reached as a different Agora origin.
+      config.public_origin = `http://localhost:${port}`;
+      await forbiddenWrite(human({ 'x-csrf-token': token }), 'csrf_token_invalid', `localhost:${port}`);
+    });
+
+    it('rejects expired tokens', async () => {
+      const token = await csrfToken();
+      h.advance(CSRF_TTL_MS + 1000);
+      await forbiddenWrite(human({ 'x-csrf-token': token }));
+    });
+
+    it('rejects a token issued before a restart', async () => {
+      const token = await csrfToken();
+      const restarted = buildApp({
+        config, store: h.store, gitops: h.gitops,
+        staging: new Staging({ stagingDir: h.root + '/staging', claimMs: 30 * 60_000 }),
+        repoDir: h.repoDir, version: 'test', now: h.now,
+      });
+      const other = serve({ fetch: restarted.app.fetch, hostname: '127.0.0.1', port: 0 });
+      await new Promise<void>((resolve) => other.once('listening', resolve));
+      const otherPort = (other.address() as AddressInfo).port;
+      config.public_origin = `http://127.0.0.1:${otherPort}`;
+      try {
+        const before = h.repoRev();
+        const response = await write(human({ 'x-csrf-token': token }), 'must-not-exist', `127.0.0.1:${otherPort}`, otherPort);
+        expect(response.status).toBe(403);
+        expect(JSON.parse(response.body)).toEqual({ error: 'csrf_token_invalid' });
+        expect(h.repoRev()).toBe(before);
+      } finally {
+        await new Promise<void>((resolve, reject) => other.close((e) => (e ? reject(e) : resolve())));
+        await restarted.knowledge.close();
+      }
+    });
+
+    it('rejects cross-site and cross-origin writes even with a valid token', async () => {
+      const token = await csrfToken();
+      await forbiddenWrite(human({ 'x-csrf-token': token, 'sec-fetch-site': 'cross-site' }), 'forbidden');
+      await forbiddenWrite(human({ 'x-csrf-token': token, 'sec-fetch-site': 'same-site' }), 'forbidden');
+      const response = await send(port, '/api/organization', { ...human({ 'x-csrf-token': token }),
+        origin: 'https://evil.test', 'content-type': 'application/json' }, `127.0.0.1:${port}`, 'POST',
+      JSON.stringify({ action: 'create_folder', project: 'home', folder: 'must-not-exist' }));
+      expect(response.status).toBe(403);
+      expect((await write(human({ 'x-csrf-token': token, 'sec-fetch-site': 'same-origin' }))).status).toBe(200);
+    });
   });
 });
 
@@ -246,5 +338,25 @@ describe('published static sites on the content hostname', () => {
       expect((await send(innerPort, '/fixture/report/', {}, new URL(f.staticBase).host)).status).toBe(401);
       expect((await send(innerPort, '/fixture/report/', human({ 'remote-groups': 'users' }), new URL(f.staticBase).host)).status).toBe(403);
     } finally { await f.close(); }
+  });
+});
+
+describe('CSRF token binding', () => {
+  const binding = { origin: 'https://agora.example.test', issuer: ISSUER, subject: SUBJECT, session: 's1' };
+  it('verifies only the exact origin, issuer, subject and session it was issued for', () => {
+    let now = 1_800_000_000_000;
+    const tokens = new CsrfTokens(() => now);
+    const { token, expiresAt } = tokens.issue(binding);
+    expect(expiresAt).toBe(now + CSRF_TTL_MS);
+    expect(tokens.verify(token, binding)).toBe(true);
+    expect(tokens.verify(token, { ...binding, origin: 'https://sites.example.test' })).toBe(false);
+    expect(tokens.verify(token, { ...binding, issuer: 'https://id.evil.test' })).toBe(false);
+    expect(tokens.verify(token, { ...binding, subject: 'other' })).toBe(false);
+    expect(tokens.verify(token, { ...binding, session: 's2' })).toBe(false);
+    expect(tokens.verify(undefined, binding)).toBe(false);
+    expect(tokens.verify(token + '=', binding)).toBe(false);
+    expect(new CsrfTokens(() => now).verify(token, binding)).toBe(false);
+    now += CSRF_TTL_MS;
+    expect(tokens.verify(token, binding)).toBe(false);
   });
 });

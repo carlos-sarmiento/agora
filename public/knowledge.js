@@ -62,9 +62,19 @@
       };
       if (operation.action === 'move_document')
         payload.name = form.elements.name.value;
+      // A fresh session-bound CSRF token before every write. A failed write
+      // is reported, never retried automatically.
+      const session = await fetch('/api/csrf', {
+        cache: 'no-store',
+        credentials: 'same-origin',
+      });
+      if (!session.ok)
+        throw new Error('Could not start a secure save; reload and try again');
+      const { csrf_token: token } = await session.json();
       const response = await fetch('/api/organization', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': token },
         body: JSON.stringify(payload),
       });
       if (!response.ok)

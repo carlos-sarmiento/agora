@@ -265,7 +265,7 @@ document.fonts.load('16px Fixture').then(f=>{document.getElementById('font').tex
       const response = await new Promise<{ status: number; headers: import('node:http').IncomingHttpHeaders; body: Buffer }>((resolve, reject) => {
         // A real reverse proxy preserves Host and range/conditional headers.
         // Node's fetch can replace Host, masking the origin routing boundary.
-        for (const name of ['range', 'if-range']) {
+        for (const name of ['range', 'if-range', 'x-csrf-token', 'sec-fetch-site']) {
           const value = req.headers[name];
           if (typeof value === 'string') headers.set(name, value);
         }

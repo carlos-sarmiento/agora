@@ -567,11 +567,25 @@ Agora attributes human actions to `human:<subject>`, for example in library
 commit messages, with the strictly percent-decoded `Remote-Name` beside it when
 present. `Remote-Email` is unverified and never authorizes or keys anything.
 Agora stores no data keyed by a human's email, so the migration needs no data
-conversion. Browser writes additionally require the exact `public_origin`
-Origin and reject cross-site `Sec-Fetch-Site`; the gateway also requires
-same-origin Origin on cookie-authenticated writes. Bearer requests are
-validated by Agora and never acquire a human identity or browser write
-privileges, even alongside gateway headers.
+conversion. Bearer requests are validated by Agora and never acquire a human
+identity or browser write privileges, even alongside gateway headers.
+
+Every human browser write (any method other than GET or HEAD) requires all of
+the following, and otherwise gets 403 with no state change:
+
+- The exact Origin of the Agora origin the request is for.
+- No cross-site `Sec-Fetch-Site`: `same-origin` or absent.
+- One `X-CSRF-Token` header from `GET /api/csrf`, which fails with
+  `csrf_token_invalid` when missing, malformed, expired, or issued for another
+  origin, human, or login session.
+
+A token is an expiry plus `HMAC-SHA256(key, origin, issuer, subject,
+Remote-Session, expiry)`, valid for one hour. The key is 32 random bytes
+generated at startup and never logged or persisted, so a restart invalidates
+every token and needs no configuration. The library UI fetches a fresh token
+before each write and never retries a failed write automatically. The gateway
+also requires a same-origin Origin on cookie-authenticated writes. Browser
+responses are `Cache-Control: private, no-store`.
 
 The OIDC session protects viewing, downloads, and the library. The proxy
 routes exact `/mcp`, `/upload`, `/.well-known/nebartva/validate`, and

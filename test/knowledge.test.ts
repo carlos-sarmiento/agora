@@ -417,6 +417,9 @@ it('requires a trusted forward-auth gateway human and same-origin writes while r
         })
       ).status,
     ).toBe(403);
+    const { csrf_token } = (await (
+      await fetch(base + '/api/csrf', { headers: human })
+    ).json()) as { csrf_token: string };
     expect(
       (
         await fetch(base + '/api/organization', {
@@ -429,6 +432,20 @@ it('requires a trusted forward-auth gateway human and same-origin writes while r
           body,
         })
       ).status,
+    ).toBe(403);
+    expect(
+      (
+        await fetch(base + '/api/organization', {
+          method: 'POST',
+          headers: {
+            ...human,
+            'content-type': 'application/json',
+            origin: base,
+            'x-csrf-token': csrf_token,
+          },
+          body,
+        })
+      ).status,
     ).toBe(200);
     expect(
       execFileSync('git', ['-C', h.repoDir, 'log', '-1', '--format=%s'], { encoding: 'utf8' }).trim(),
@@ -437,7 +454,7 @@ it('requires a trusted forward-auth gateway human and same-origin writes while r
       (
         await fetch(base + '/api/organization', {
           method: 'POST',
-          headers: { ...human, 'content-type': 'application/json', origin: base, 'sec-fetch-site': 'cross-site' },
+          headers: { ...human, 'content-type': 'application/json', origin: base, 'sec-fetch-site': 'cross-site', 'x-csrf-token': csrf_token },
           body: JSON.stringify({ action: 'create_folder', project: 'home', folder: 'other' }),
         })
       ).status,

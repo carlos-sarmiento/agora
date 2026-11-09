@@ -422,6 +422,38 @@ export const openApiDocument = {
         }
       }
     },
+    "/api/csrf": {
+      "get": {
+        "operationId": "getApiCsrf",
+        "summary": "Issue a CSRF token for the current human session",
+        "description": "Returns a token bound to this origin and the verified human's issuer, subject and login session, valid for about an hour and until Agora restarts. Send it as X-CSRF-Token on the next browser write; fetch a fresh one before each write.",
+        "security": [
+          {
+            "browserSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "CSRF token.",
+            "content": {
+              "application/json": {}
+            }
+          },
+          "401": {
+            "description": "Unauthorized.",
+            "content": {
+              "application/json": {}
+            }
+          },
+          "403": {
+            "description": "Not a gateway-verified human in an allowed group.",
+            "content": {
+              "application/json": {}
+            }
+          }
+        }
+      }
+    },
     "/api/organization": {
       "post": {
         "operationId": "postApiOrganization",
@@ -429,6 +461,17 @@ export const openApiDocument = {
         "security": [
           {
             "browserSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "description": "Token from GET /api/csrf for this human session.",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -457,7 +500,7 @@ export const openApiDocument = {
             }
           },
           "403": {
-            "description": "Not in an allowed group, or not a same-origin human request.",
+            "description": "Not in an allowed group, not a same-origin human request, or csrf_token_invalid (missing, expired, or bound to another session).",
             "content": {
               "application/json": {}
             }

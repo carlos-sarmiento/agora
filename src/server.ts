@@ -24,7 +24,11 @@ import { registerWebRoutes } from './routes/web.js';
 import { notFoundPage } from './templates/notfound.js';
 import { buildMcpServer, type McpDeps } from './mcp-tools.js';
 import { openApiDocument } from './openapi.js';
-import { authenticateHuman } from './human-auth.js';
+import { authenticateHuman, headerValues } from './human-auth.js';
+import { CSRF_HEADER, CsrfTokens, type CsrfBinding } from './csrf.js';
+
+/** Issues session-bound CSRF tokens for human browser writes. */
+export const CSRF_PATH = '/api/csrf';
 
 /** Agora's own hostnames (`host[:port]`, lowercase), the only ones that carry a human identity. */
 function ownHosts(config: Config): string[] {
@@ -33,7 +37,7 @@ function ownHosts(config: Config): string[] {
   return hosts;
 }
 
-export type AppEnv = { Bindings: HttpBindings; Variables: { identity: string; verified?: VerifiedAccess; human?: boolean; humanName?: string; rawArtifact?: boolean; staticOrigin?: boolean; uploadDigest?: string } };
+export type AppEnv = { Bindings: HttpBindings; Variables: { identity: string; verified?: VerifiedAccess; human?: boolean; humanName?: string; csrfBinding?: CsrfBinding; rawArtifact?: boolean; staticOrigin?: boolean; uploadDigest?: string } };
 
 export interface ServerDeps {
   transfers?: AgoraTransfers;
@@ -138,6 +142,8 @@ export function buildApp(deps: ServerDeps): BuiltApp {
   const app = new Hono<AppEnv>();
   const bearerAuth = makeBearerAuth(config);
   const knowledge = new Knowledge(store, config);
+  // Per-process signing key: tokens die on restart.
+  const csrf = new CsrfTokens(now);
   app.use('*', async (c, next) => {
     const staticOrigin = config.sites_public_origin !== undefined &&
       new URL(c.req.url).host === new URL(config.sites_public_origin).host;
@@ -174,6 +180,24 @@ export function buildApp(deps: ServerDeps): BuiltApp {
       c.set('identity', result.identity.principal);
       c.set('human', true);
       c.set('humanName', result.identity.name);
+      const binding: CsrfBinding = {
+        origin: staticOrigin ? config.sites_public_origin! : config.public_origin,
+        issuer: config.browser.issuer,
+        subject: result.identity.subject,
+        session: result.identity.session,
+      };
+      c.set('csrfBinding', binding);
+      if (!['GET', 'HEAD'].includes(c.req.method)) {
+        // Every cookie-authenticated write: the exact origin, no cross-site
+        // Fetch Metadata, and a CSRF token bound to this login session.
+        c.header('Cache-Control', 'private, no-store');
+        const fetchSite = c.req.header('sec-fetch-site');
+        if (c.req.header('origin') !== binding.origin || (fetchSite !== undefined && fetchSite !== 'same-origin'))
+          return c.json({ error: 'forbidden' }, 403);
+        const tokens = headerValues(c.env.incoming.rawHeaders, CSRF_HEADER);
+        if (tokens.length !== 1 || !csrf.verify(tokens[0], binding))
+          return c.json({ error: 'csrf_token_invalid' }, 403);
+      }
     }
     await next();
     }
@@ -214,6 +238,14 @@ export function buildApp(deps: ServerDeps): BuiltApp {
   for (const path of [WELL_KNOWN_VALIDATE_PATH, WELL_KNOWN_REVOCATIONS_PATH]) {
     app.all(path, (c) => c.json({ error: 'method not allowed' }, 405, { Allow: 'POST' }));
   }
+  // Issues a CSRF token for the verified human session; the UI fetches a
+  // fresh one before every write and never retries a failed write.
+  app.get(CSRF_PATH, (c) => {
+    const binding = c.get('csrfBinding');
+    if (!c.get('human') || !binding) return c.json({ error: 'forbidden' }, 403);
+    const { token, expiresAt } = csrf.issue(binding);
+    return c.json({ csrf_token: token, header: CSRF_HEADER, expires_at: new Date(expiresAt).toISOString() });
+  });
   // Registered before the web routes so /:project/:name cannot claim it.
   app.get(OPENAPI_PATH, (c) => c.json(openApiDocument, 200, { 'Cache-Control': 'public, max-age=300' }));
   app.all(OPENAPI_PATH, (c) => c.json({ error: 'method not allowed' }, 405, { Allow: 'GET, HEAD' }));
