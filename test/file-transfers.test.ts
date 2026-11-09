@@ -83,6 +83,20 @@ it('publishes through a bound shared claim, consumes once, and downloads real lo
   const chunks = []; for await (const chunk of response.body) chunks.push(chunk);
   expect(Buffer.concat(chunks).toString()).toBe('fixture bytes');
 });
+it.each(['stl', '3mf'])('publishes and downloads opaque %s originals through authenticated transfers', async ext => {
+  const name = 'part.' + ext;
+  const bytes = Buffer.from('opaque model bytes including invalid geometry\0');
+  const descriptor = await transfers.engine.prepareUpload(request, {
+    operation: 'agora.artifact.publish', context: {project:'demo',name,kind:'auto'},
+    filename:name, mime_type:ext === 'stl' ? 'model/stl' : 'model/3mf', size_bytes:bytes.length,sha256:sha256(bytes),
+  });
+  await transfers.engine.receive(request, {method:'PUT',path_query:'/mcp/transfers/' + descriptor.transfer_id + '/content',content_type:'application/octet-stream',body_sha256:sha256(bytes)}, (async function*(){yield bytes;})());
+  const result = await mcpCall('publish_artifact',{project:'demo',name,transfer_id:descriptor.transfer_id,description:'Model fixture'});
+  expect(result.isError).not.toBe(true);
+  expect(await readFile(h.store.artifactAbs('demo',name))).toEqual(bytes);
+  const download = await transfers.download(request,h.store,'demo',name);
+  expect(await downloadedBytes(download.transfer_id)).toEqual(bytes);
+});
 it('rejects destination substitution and session substitution without consuming the original', async () => {
   const id = await upload();
   const result = await mcpCall('publish_artifact', { project: 'other', name: 'note.txt', transfer_id: id, description: 'fixture' });

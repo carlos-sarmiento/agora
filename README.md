@@ -37,6 +37,34 @@ Versions use CalVer: `YYYY.M.D` in `package.json`, with `-N` for additional
 same-day releases. Git tags use zero-padded `vYYYY.MM.DD` and a `.N` suffix.
 This policy replaces the earlier `0.x` semantic versions.
 
+## STL and 3MF previews
+
+Upload STL or 3MF as normal single-file artifacts with `kind: "auto"`,
+using `model/stl` or `model/3mf`. Original bytes remain unchanged and
+available through Download, raw URLs and authenticated file transfers. Explicit
+`allowed_extensions` configurations replace defaults; add `stl` and `3mf`
+there when deploying this support.
+
+The model viewer provides orbit, zoom and fit controls. Previews show geometry,
+not print instructions: embedded G-code and other slicer metadata are never
+executed or sent to a printer. Unsupported or unsafe previews explain the
+problem without preventing downloads. Models are not modified or re-sliced.
+
+Geometry parsing runs in a bounded worker, with at most two active jobs, a
+15-second deadline and a 256 MiB old-generation heap limit. Preview admission is
+separate from normal upload/storage policy. Archive contents are not extracted
+to disk and external resources are never fetched. Preview responses use the
+same authentication and artifact-liveness checks as the viewer. Limits include
+32 MiB STL input, 128 MiB 3MF input, 2,048 archive entries, 32 MiB per geometry
+XML part, 64 MiB total decompressed geometry XML, 200,000 expanded triangles,
+4,096 component instances and 32 component levels. Materials and textures are
+not rendered; unsupported required 3MF extensions receive an explicit error.
+
+Run the optional actual-file browser check by setting `AGORA_REAL_3MF` to an
+authorized local sliced archive when invoking the browser suite. The real latch
+fixture is deliberately not committed. GPU-less browsers verify the explicit
+WebGL-unavailable/download fallback; Chromium also checks actual rendered pixels.
+
 ## Requirements
 
 - Node 24 (Active LTS) for a local run, or Docker.
@@ -119,7 +147,8 @@ numbers, fractions, uppercase and compound values such as `1h30m` are rejected,
 as are the retired `*_days`, `*_minutes`, `*_seconds` and `*_ms` keys.
 
 Default `allowed_extensions`: `md txt html css js json csv png jpg jpeg gif webp
-svg mp4 webm mp3 wav pdf zip ico woff woff2`.
+svg mp4 webm mp3 wav pdf zip ico woff woff2 mjs wasm avif webmanifest map ttf otf
+stl 3mf`.
 
 Minimal config:
 

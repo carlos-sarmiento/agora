@@ -27,6 +27,8 @@ import { notFoundPage } from '../templates/notfound.js';
 import { markdownPage } from '../templates/markdown.js';
 import { codePage } from '../templates/code.js';
 import { mediaPage } from '../templates/media.js';
+import { modelPage } from '../templates/model.js';
+import { modelPreview } from '../model-preview-runner.js';
 import { galleryPage } from '../templates/gallery.js';
 import { esc } from '../templates/layout.js';
 import { uniqueZipFolder } from '../gallery.js';
@@ -365,6 +367,16 @@ async function serveViewer(
   if (meta.kind === 'markdown') {
     if (meta.size_bytes > 10 * 1024 * 1024) return serveRaw(c, abs, name, 'inline');
     return renderMarkdownPage(c, store, meta, abs, now, projectsHtml);
+  }
+
+  if (ext === 'stl' || ext === '3mf') {
+    if (c.req.query('preview') === '1') {
+      try { return c.json(await modelPreview(abs, ext)); }
+      catch (error) {
+        return c.json({error: error instanceof Error ? error.message : 'Model preview unavailable.'}, 422);
+      }
+    }
+    return c.html(modelPage(meta, now, store.contentExpirationEnabled, projectsHtml));
   }
 
   // image / video / audio viewers.
