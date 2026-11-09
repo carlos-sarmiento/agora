@@ -16,6 +16,7 @@ import { buildApp } from '../src/server.js';
 import { Staging } from '../src/staging.js';
 import { serve } from '@hono/node-server';
 import type { AddressInfo } from 'node:net';
+import { execFileSync } from 'node:child_process';
 
 let h: Harness, k: Knowledge, config: Config;
 beforeEach(async () => {
@@ -328,8 +329,17 @@ describe('knowledge documents', () => {
   });
 });
 
-it('requires trusted OIDC identity and same-origin writes while retaining bearer access', async () => {
-  config.browser_auth = { trusted_proxy_ips: ['127.0.0.1'] };
+it('requires a trusted forward-auth gateway human and same-origin writes while retaining bearer access', async () => {
+  config.browser = { issuer: 'https://id.example.test', trusted_proxy_ips: ['127.0.0.1'], allowed_groups: ['admins'] };
+  const human = {
+    'remote-kind': 'human',
+    'remote-issuer': 'https://id.example.test',
+    'remote-user': '00000000-0000-4000-8000-000000000001',
+    'remote-session': 'synthetic-session',
+    'remote-groups': 'admins,editors',
+    'remote-name': 'Jos%C3%A9%20Q.',
+    'remote-email': 'unverified@example.test',
+  };
   const staging = new Staging({
     stagingDir: h.root + '/staging',
     claimMs: 30 * 60_000,
@@ -373,19 +383,19 @@ it('requires trusted OIDC identity and same-origin writes while retaining bearer
     expect(
       (
         await fetch(base + '/library', {
-          headers: { 'x-forwarded-user': 'alex' },
+          headers: human,
         })
       ).status,
     ).toBe(200);
     expect(
       (
         await fetch(base + '/home/report.html', {
-          headers: { 'x-forwarded-user': 'alex' },
+          headers: human,
         })
       ).headers.get('content-security-policy'),
     ).toContain('sandbox');
     const viewer = await fetch(base + '/home/test.md', {
-      headers: { 'x-forwarded-user': 'alex' },
+      headers: human,
     });
     expect(viewer.headers.get('content-security-policy')).toBeNull();
     expect(await viewer.text()).toContain('/assets/site.css');
@@ -399,7 +409,7 @@ it('requires trusted OIDC identity and same-origin writes while retaining bearer
         await fetch(base + '/api/organization', {
           method: 'POST',
           headers: {
-            'x-forwarded-user': 'alex',
+            ...human,
             'content-type': 'application/json',
             origin: 'https://evil.test',
           },
@@ -412,7 +422,7 @@ it('requires trusted OIDC identity and same-origin writes while retaining bearer
         await fetch(base + '/api/organization', {
           method: 'POST',
           headers: {
-            'x-forwarded-user': 'alex',
+            ...human,
             'content-type': 'application/json',
             origin: base,
           },
@@ -420,12 +430,24 @@ it('requires trusted OIDC identity and same-origin writes while retaining bearer
         })
       ).status,
     ).toBe(200);
-    config.browser_auth.trusted_proxy_ips = ['192.0.2.1'];
+    expect(
+      execFileSync('git', ['-C', h.repoDir, 'log', '-1', '--format=%s'], { encoding: 'utf8' }).trim(),
+    ).toBe('organize: by human:00000000-0000-4000-8000-000000000001 (José Q.)');
+    expect(
+      (
+        await fetch(base + '/api/organization', {
+          method: 'POST',
+          headers: { ...human, 'content-type': 'application/json', origin: base, 'sec-fetch-site': 'cross-site' },
+          body: JSON.stringify({ action: 'create_folder', project: 'home', folder: 'other' }),
+        })
+      ).status,
+    ).toBe(403);
+    config.browser.trusted_proxy_ips = ['192.0.2.1'];
     expect(
       (
         await fetch(base + '/library', {
           headers: {
-            'x-forwarded-user': 'alex',
+            ...human,
             'x-forwarded-for': '127.0.0.1',
           },
         })

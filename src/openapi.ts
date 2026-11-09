@@ -457,7 +457,7 @@ export const openApiDocument = {
             }
           },
           "403": {
-            "description": "Not a same-origin human request.",
+            "description": "Not in an allowed group, or not a same-origin human request.",
             "content": {
               "application/json": {}
             }
@@ -774,8 +774,8 @@ export const openApiDocument = {
       "browserSession": {
         "type": "apiKey",
         "in": "header",
-        "name": "X-Forwarded-User",
-        "description": "Human identity forwarded by the trusted auth proxy."
+        "name": "Remote-User",
+        "description": "Human identity verified by the forward-auth gateway (OIDC session): Remote-Kind human, Remote-Issuer, Remote-User, Remote-Session and Remote-Groups, honored only from the trusted proxy. 401 authentication_required without a verified identity; 403 group_not_allowed outside the configured groups."
       }
     }
   }

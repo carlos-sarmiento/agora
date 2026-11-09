@@ -18,7 +18,7 @@ beforeEach(async () => {
   const config = { port: 8700, content_expiration_enabled: false, git: { remote: '', branch: 'master', ssh_key_path: '' }, data_dir: h.root, public_origin: 'https://agora.fixture.test', max_upload_mb: 4,
     max_ttl: 30 * 86_400_000, default_ttl: 7 * 86_400_000, staging_claim: 30 * 60_000,
     allowed_extensions: [...DEFAULT_ALLOWED_EXTENSIONS], agents: [{ name: 'codex', token: 'codex-token-12345678' }],
-    browser_auth: { trusted_proxy_ips: ['127.0.0.1'] },
+    browser: { issuer: 'https://id.example.test', trusted_proxy_ips: ['127.0.0.1'], allowed_groups: ['admins'] },
     nebartva: { authority_url: 'https://authority.fixture.test', service_id: 'agora', service_token: 's'.repeat(32), validation_token: 'v'.repeat(32), timeout: 5_000 },
   } as Config;
   transfers = await AgoraTransfers.create(config);

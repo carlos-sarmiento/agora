@@ -8,9 +8,9 @@ name: agora
 Agora is the operator's durable knowledge collection and artifact viewer. Documents
 are mostly Markdown, grouped into projects with optional nested folders.
 Agents browse, search, read, and maintain the collection through MCP. Humans
-open viewing links through the OIDC provider. Agent MCP and transfers use their
-configured Nebartva authentication; never send a human through
-an agent credential flow.
+open viewing links through the forward-auth gateway's OIDC login. Agent MCP and
+transfers use their configured Nebartva authentication; never send a human
+through an agent credential flow.
 
 ## Nebartva grant
 

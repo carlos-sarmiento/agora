@@ -24,8 +24,16 @@ import { registerWebRoutes } from './routes/web.js';
 import { notFoundPage } from './templates/notfound.js';
 import { buildMcpServer, type McpDeps } from './mcp-tools.js';
 import { openApiDocument } from './openapi.js';
+import { authenticateHuman } from './human-auth.js';
 
-export type AppEnv = { Bindings: HttpBindings; Variables: { identity: string; verified?: VerifiedAccess; human?: boolean; rawArtifact?: boolean; staticOrigin?: boolean; uploadDigest?: string } };
+/** Agora's own hostnames (`host[:port]`, lowercase), the only ones that carry a human identity. */
+function ownHosts(config: Config): string[] {
+  const hosts = [new URL(config.public_origin).host];
+  if (config.sites_public_origin) hosts.push(new URL(config.sites_public_origin).host);
+  return hosts;
+}
+
+export type AppEnv = { Bindings: HttpBindings; Variables: { identity: string; verified?: VerifiedAccess; human?: boolean; humanName?: string; rawArtifact?: boolean; staticOrigin?: boolean; uploadDigest?: string } };
 
 export interface ServerDeps {
   transfers?: AgoraTransfers;
@@ -107,6 +115,23 @@ export const OPENAPI_PATH = '/.well-known/openapi.json';
 /** Exact paths that skip browser and bearer authentication; each handler checks its own credential. */
 const APPLICATION_AUTH_PATHS = ['/mcp', '/upload', WELL_KNOWN_VALIDATE_PATH, WELL_KNOWN_REVOCATIONS_PATH, OPENAPI_PATH];
 
+/**
+ * Paths the proxy routes to machine routers, which do not pass through
+ * the forward-auth gateway and so do not strip client-sent Remote-* headers.
+ */
+function machinePath(path: string): boolean {
+  return APPLICATION_AUTH_PATHS.includes(path) || path.startsWith('/mcp/transfers/') || path === '/healthz';
+}
+
+/**
+ * True when the fully percent-decoded path is a machine path although Agora's
+ * own path is not (for example an encoded slash). The proxy may have routed
+ * such a request around the forward-auth gateway, so its identity headers are untrusted.
+ */
+function decodesToMachinePath(path: string): boolean {
+  try { return machinePath(decodeURIComponent(path)); } catch { return false; }
+}
+
 export function buildApp(deps: ServerDeps): BuiltApp {
   const { config, gitops, store, staging, repoDir, version, now } = deps;
   if (config.nebartva && !deps.transfers) throw new Error('Nebartva-enabled Agora requires the shared file-transfer engine');
@@ -127,22 +152,32 @@ export function buildApp(deps: ServerDeps): BuiltApp {
       }
     }
 
-    if (APPLICATION_AUTH_PATHS.includes(c.req.path) || c.req.path.startsWith('/mcp/transfers/')) return next();
-    if (c.req.path === '/healthz' && config.browser_auth) return c.json({status:'ok'});
+    if (machinePath(c.req.path) && c.req.path !== '/healthz') return next();
+    if (c.req.path === '/healthz' && config.browser) return c.json({status:'ok'});
     if (c.req.header('authorization')) {
       const rejected = await bearerAuth(c, next);
       if (rejected) return rejected;
     } else {
-    if (config.browser_auth) {
-      const peer = c.env?.incoming?.socket.remoteAddress?.replace(/^::ffff:/,'');
-      const user = c.req.header('x-forwarded-user');
-      if (!peer || !config.browser_auth.trusted_proxy_ips.includes(peer) || !user) return c.json({error:'unauthorized'},401);
-      c.set('identity',user);
-      c.set('human',true);
+    if (config.browser) {
+      // Only the forward-auth gateway's verified human headers, from the exact proxy
+      // socket peer and for Agora's own hostnames, identify a human.
+      const result = decodesToMachinePath(c.req.path)
+        ? { ok: false, status: 401, error: 'authentication_required' } as const
+        : authenticateHuman(config.browser, ownHosts(config), {
+          peer: c.env?.incoming?.socket.remoteAddress,
+          rawHeaders: c.env?.incoming?.rawHeaders,
+        });
+      if (!result.ok) {
+        c.header('Cache-Control', 'private, no-store');
+        return c.json({ error: result.error }, result.status);
+      }
+      c.set('identity', result.identity.principal);
+      c.set('human', true);
+      c.set('humanName', result.identity.name);
     }
     await next();
     }
-    if (config.browser_auth && c.get('rawArtifact') && (/^(text\/html|image\/svg\+xml)(;|$)/.test(c.res.headers.get('content-type') ?? ''))) {
+    if (config.browser && c.get('rawArtifact') && (/^(text\/html|image\/svg\+xml)(;|$)/.test(c.res.headers.get('content-type') ?? ''))) {
       // Rich artifacts can execute scripts, but cannot inherit the library's
       // authenticated origin and mutate the collection through browser APIs.
       c.header('Content-Security-Policy', 'sandbox allow-scripts allow-downloads allow-forms allow-popups' + (staticOrigin ? ' allow-same-origin' : ''));
@@ -151,7 +186,7 @@ export function buildApp(deps: ServerDeps): BuiltApp {
       c.header('X-Content-Type-Options', 'nosniff');
       c.header('Referrer-Policy', 'no-referrer');
     }
-    if (config.browser_auth) c.header('Cache-Control','private, no-store');
+    if (config.browser) c.header('Cache-Control','private, no-store');
   });
   const validateCallback = async (c: Context<AppEnv>) => {
     if (!config.nebartva) return c.json({ valid: false }, 404);
@@ -201,7 +236,7 @@ export function buildApp(deps: ServerDeps): BuiltApp {
   // Web viewer + dashboard, /healthz, and the special routes
   // (/favicon.ico, /robots.txt, bare /{project}) — all live in routes/web.ts.
   registerKnowledgeRoutes(app, knowledge);
-  registerWebRoutes(app, { store, gitops, staging, sweeper, repoDir, now, knowledge, get sitesOrigin() { return config.sites_public_origin; }, protectedBrowser: !!config.browser_auth });
+  registerWebRoutes(app, { store, gitops, staging, sweeper, repoDir, now, knowledge, get sitesOrigin() { return config.sites_public_origin; }, protectedBrowser: !!config.browser });
 
   // Fallback 404 = the page (unknown route, no name segment, etc.).
   app.notFound((c) => {

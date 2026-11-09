@@ -10,6 +10,7 @@ import { NebartvaSchema } from './nebartva.js';
 import { KaziSchema, readKaziToken } from './kazi.js';
 import { DEFAULT_ALLOWED_EXTENSIONS } from './names.js';
 import { DAY_MS, durationSchema } from './duration.js';
+import { BrowserSchema } from './human-auth.js';
 
 /** Typed error carrying the config path and the human-readable issue. */
 export class ConfigError extends Error {
@@ -102,9 +103,11 @@ const ConfigSchema = z
     agents: AgentsSchema,
     nebartva: NebartvaSchema.optional(),
     kazi: KaziSchema.optional(),
-    // OIDC login is enforced at the trusted reverse proxy. Browser mutations
-    // additionally require this explicit opt-in and same-origin requests.
-    browser_auth: z.object({ trusted_proxy_ips: z.array(z.string().min(1)).min(1) }).strict().optional(),
+    // The forward-auth gateway's verified human identity (browser profile for a
+    // service without users). Omit for an unprotected local instance; browser
+    // mutations then stay disabled. The expected hosts are public_origin's and
+    // sites_public_origin's.
+    browser: BrowserSchema.optional(),
     embeddings: z.object({
       base_url: z.string().url().default('https://llm.example.com/v1'),
       model: z.string().min(1).default('Qwen/Qwen3-Embedding-8B'),

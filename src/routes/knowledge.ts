@@ -4,6 +4,7 @@ import type { AppEnv } from '../server.js';
 import type { Knowledge } from '../knowledge.js';
 import { organize, organizeSchema } from '../knowledge-tools.js';
 import { ArtifactError } from '../store.js';
+import { auditLabel } from '../human-auth.js';
 import { esc, layout } from '../templates/layout.js';
 import { z } from 'zod/v3';
 import { folderSchema, projectSchema } from '../organization.js';
@@ -104,9 +105,13 @@ export function registerKnowledgeRoutes(app: Hono<AppEnv>, k: Knowledge) {
     );
   });
   app.post('/api/organization', bodyLimit({ maxSize: 16384 }), async (c) => {
+    // Cookie-authenticated writes: a gateway-verified human, the exact
+    // library Origin, and no cross-site Fetch Metadata.
+    const fetchSite = c.req.header('sec-fetch-site');
     if (
       !c.get('human') ||
-      c.req.header('origin') !== new URL(k.config.public_origin).origin
+      c.req.header('origin') !== new URL(k.config.public_origin).origin ||
+      (fetchSite !== undefined && fetchSite !== 'same-origin')
     )
       return c.json({ error: 'forbidden' }, 403);
     try {
@@ -114,7 +119,7 @@ export function registerKnowledgeRoutes(app: Hono<AppEnv>, k: Knowledge) {
         await organize(
           k,
           organizeSchema.parse(await c.req.json()),
-          c.get('identity'),
+          auditLabel({ principal: c.get('identity'), name: c.get('humanName') }),
         ),
       );
     } catch (error) {

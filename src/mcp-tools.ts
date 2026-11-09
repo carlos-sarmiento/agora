@@ -201,7 +201,7 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
       title: 'Publish artifact',
       description:
         "Publish a prepared transfer to Agora. Call files_prepare_upload with operation agora.artifact.publish and context {project,name,kind}, upload through nebartva-http, then pass transfer_id. kind defaults to auto; static_site requires the exact base_path /{project}/{name}/ and a website ZIP. bundle is a collection of non-website files. description is required on first publication. Existing names require deliberate overwrite:true. File bytes never enter MCP. Never automatically retry an uncertain publication." +
-        (config.browser_auth && !config.sites_public_origin
+        (config.browser && !config.sites_public_origin
           ? " Static site publication is currently unavailable: the operator must configure sites_public_origin."
           : " Static site publication is enabled."),
       inputSchema: {
@@ -265,7 +265,7 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
       const expected = `/${project}/${name}/`;
       if (args.base_path !== expected)
         return fail('bad_request', `static_site requires base_path: "${expected}". Build with this base path or relative asset URLs; leading / URLs refer to the content host root. Agora does not rewrite paths.`);
-      if (config.browser_auth && !config.sites_public_origin)
+      if (config.browser && !config.sites_public_origin)
         return fail('bad_request', 'static_site is unavailable until the operator configures an authenticated sites_public_origin on a dedicated hostname. Your transfer_id is still reusable.');
     } else if (args.base_path !== undefined) {
       return fail('bad_request', 'base_path is only valid with kind: static_site');

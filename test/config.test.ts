@@ -532,3 +532,33 @@ describe('static content origin', () => {
       '\nsites_public_origin: http://content.test'))).toThrow(ConfigError);
   });
 });
+
+describe('the forward-auth gateway browser identity', () => {
+  const browser = (lines: string) => HAPPY + '\nbrowser:\n' + lines;
+  it('parses the profile for a service without users', () => {
+    expect(loadConfig(writeConfig(browser(
+      '  issuer: https://id.example.com\n  trusted_proxy_ips: [192.0.2.10]\n  allowed_groups: [admins]\n',
+    ))).browser).toEqual({ issuer: 'https://id.example.com', trusted_proxy_ips: ['192.0.2.10'], allowed_groups: ['admins'] });
+    expect(loadConfig(writeConfig(HAPPY)).browser).toBeUndefined();
+  });
+  it('defaults a missing allowed_groups to the empty list, which admits nobody', () => {
+    expect(loadConfig(writeConfig(browser('  issuer: https://id.example.com\n  trusted_proxy_ips: [192.0.2.10]\n')))
+      .browser!.allowed_groups).toEqual([]);
+  });
+  it.each(['"admins "', '"ad mins"', '""', 'admins/ops', '"' + 'a'.repeat(65) + '"'])('rejects the configured group %s at startup', (group) => {
+    expect(() => loadConfig(writeConfig(browser(
+      `  issuer: https://id.example.com\n  trusted_proxy_ips: [192.0.2.10]\n  allowed_groups: [${group}]\n`,
+    )))).toThrow(ConfigError);
+  });
+  it.each([
+    ['a missing issuer', '  trusted_proxy_ips: [192.0.2.10]\n'],
+    ['missing trusted proxies', '  issuer: https://id.example.com\n'],
+    ['an empty trusted proxy list', '  issuer: https://id.example.com\n  trusted_proxy_ips: []\n'],
+    ['an unknown key', '  issuer: https://id.example.com\n  trusted_proxy_ips: [192.0.2.10]\n  identity_header: X-Forwarded-User\n'],
+  ])('rejects %s', (_label, lines) => {
+    expect(() => loadConfig(writeConfig(browser(lines)))).toThrow(ConfigError);
+  });
+  it('rejects the retired browser_auth block', () => {
+    expect(() => loadConfig(writeConfig(HAPPY + '\nbrowser_auth:\n  trusted_proxy_ips: [192.0.2.10]\n'))).toThrow(ConfigError);
+  });
+});

@@ -28,9 +28,10 @@ Clicking a rendered mermaid diagram (or its Expand button) opens it fullscreen
 with zoom (buttons, scroll wheel, pinch, double-click, `+`/`-`) and pan (drag,
 arrow keys); `0` fits it to the screen and `1` shows it at actual size.
 
-Production human access uses an OIDC provider through the reverse proxy. Agent MCP, uploads,
-and authenticated artifact downloads retain bearer access. Local instances
-without `browser_auth` retain unauthenticated viewing and disable browser
+Production human access uses the forward-auth gateway's OIDC session through
+the reverse proxy, admitting members of the configured OIDC groups. Agent MCP,
+uploads, and authenticated artifact downloads retain bearer access. Local
+instances without `browser` retain unauthenticated viewing and disable browser
 mutation controls.
 
 Versions use CalVer: `YYYY.M.D` in `package.json`, with `-N` for additional
@@ -283,11 +284,12 @@ websites, `kind: "bundle"` for extracted non-website file collections, or
 Set `sites_public_origin` (Agora's second own origin, the static-site
 content host) to a dedicated HTTP(S) origin, for example
 `https://sites.example.com`. Route that hostname to the same Agora
-backend, preserving the original `Host` header. When `browser_auth` is enabled,
-enforce OIDC login on **both** hostnames through the trusted proxy. Prefer
-host-only authentication cookies; existing domain-wide SSO cookies must be
-HttpOnly and Secure, never readable by uploaded JavaScript. Production uses
-`sites.example.com` with the existing OIDC gateway. A separate registrable
+backend, preserving the original `Host` header. When `browser` is enabled,
+enforce the forward-auth gateway's OIDC session on **both** hostnames through the trusted
+proxy. Prefer host-only authentication cookies; existing domain-wide SSO
+cookies must be HttpOnly and Secure, never readable by uploaded JavaScript.
+Production uses `sites.example.com` behind `forward-auth-oidc`, with the
+same group admission as the library. A separate registrable
 domain provides stronger cookie isolation. The
 content host serves only GET/HEAD requests for published static site members; the
 library, APIs, MCP, uploads and application assets are unavailable there.
@@ -347,7 +349,7 @@ private/no-store when browser authentication is enabled, so overwrites appear
 on reload. A multi-request page load overlapping an overwrite can span versions;
 use versioned bundle names if you require an immutable site release.
 
-With `browser_auth`, static site publication requires `sites_public_origin`.
+With `browser`, static site publication requires `sites_public_origin`.
 Without browser authentication, local development may serve static sites on the
 main hostname. The embedded viewer and its rewriting/compilation pipeline have
 been removed; there is no fallback viewer.
@@ -527,14 +529,52 @@ companions, and restart. This does not change stored documents or organization.
 
 ## Human authentication and rollout
 
-Set `browser_auth.trusted_proxy_ips` to the exact socket addresses of trusted
-OIDC proxies. The example proxy uses `192.0.2.10`. Agora checks the socket
-peer and `X-Forwarded-User`; it never trusts `X-Forwarded-For` for this decision.
-Browser writes additionally require a matching Origin. Bearer requests are
-validated by Agora and do not acquire browser write privileges.
+Agora trusts a forward-auth gateway's human identity contract. The reverse proxy's
+`forward-auth-oidc` middleware requires an OIDC session on
+both human routers (`public_origin` and `sites_public_origin`), strips client
+copies of every `Remote-*` header, and inserts its own. Configure:
 
-The OIDC provider protects viewing, downloads, and the library. The proxy routes exact
-`/mcp`, `/upload`, `/.well-known/nebartva/validate`, and
+```yaml
+browser:
+  issuer: https://id.example.com     # exact Remote-Issuer
+  trusted_proxy_ips: [192.0.2.10]   # the reverse proxy's socket peer, never a forwarded IP
+  allowed_groups: [admins]          # exact OIDC group names
+```
+
+For every request without `Authorization`, Agora requires all of the
+following, and otherwise answers 401 `authentication_required`:
+
+- The actual TCP socket peer is in `trusted_proxy_ips`. Agora never trusts
+  `X-Forwarded-For` or `X-Real-Ip` for this decision.
+- Exactly one `Host` header naming `public_origin` or `sites_public_origin`.
+- Exactly one each of `Remote-Kind: human`, `Remote-Issuer` equal to `issuer`,
+  a nonempty `Remote-User`, and a nonempty `Remote-Session`.
+- Exactly one well-formed `Remote-Groups`: comma-separated, untrimmed, each
+  name matching `^[A-Za-z0-9._:-]{1,64}$`, no repeats, at most 32. An empty
+  value is an empty list.
+
+Agora has no user model, so admission is by group. A well-formed list with no
+group from `allowed_groups` (matched exactly and case-sensitively) gets 403
+`group_not_allowed`. An empty or missing `allowed_groups` admits nobody, and
+configured names are validated at startup. There is no fallback to any
+authenticated human, an email, or a subject list. Machine routers do not pass
+through the forward-auth gateway, so Agora also distrusts identity headers on any path that
+percent-decodes to a machine path (such as an encoded slash in
+`/mcp%2Ftransfers%2F`). The retired
+`X-Forwarded-User` header is ignored.
+
+Agora attributes human actions to `human:<subject>`, for example in library
+commit messages, with the strictly percent-decoded `Remote-Name` beside it when
+present. `Remote-Email` is unverified and never authorizes or keys anything.
+Agora stores no data keyed by a human's email, so the migration needs no data
+conversion. Browser writes additionally require the exact `public_origin`
+Origin and reject cross-site `Sec-Fetch-Site`; the gateway also requires
+same-origin Origin on cookie-authenticated writes. Bearer requests are
+validated by Agora and never acquire a human identity or browser write
+privileges, even alongside gateway headers.
+
+The OIDC session protects viewing, downloads, and the library. The proxy
+routes exact `/mcp`, `/upload`, `/.well-known/nebartva/validate`, and
 `/.well-known/nebartva/revocations` paths to application authentication, and
 leaves exact `/.well-known/openapi.json` public.
 Bearer artifact requests bypass interactive login but still require valid
@@ -549,3 +589,12 @@ its SOPS overlay. Infrastructure routing remains in the deployment's Ansible tas
 available through Kalip, then roll out the container and routing together using
 the existing Ansible path. Do not apply the bearer-routing bypass to an older
 Agora build, which did not authenticate viewing routes.
+
+The forward-auth gateway release replaces `browser_auth` with `browser` and no longer
+accepts `X-Forwarded-User`, so the build, the `browser` configuration, and the
+switch of the `agora` and `agora-sites` routers from `legacy-forward-auth` to
+`forward-auth-oidc` roll out together. Under the old middleware every
+human gets 401, and the old build rejects the new configuration at startup.
+Machine routers (`/mcp`, `/mcp/transfers/`, `/upload`, `/healthz`, the
+Nebartva callbacks, OpenAPI, and `Authorization: Bearer` on either host) are
+unchanged.

@@ -1,7 +1,7 @@
 # /data/config/agora.yaml — config.example.yaml ships these defaults
 public_origin: http://localhost:8700  # REQUIRED; scheme and host only, no path
 # Optional dedicated static-site hostname. Route it to this same backend,
-# preserve Host, and enforce OIDC login independently on BOTH hostnames.
+# preserve Host, and enforce the forward-auth gateway's OIDC session on BOTH hostnames.
 # Prefer host-only cookies; domain-wide SSO cookies must be HttpOnly and Secure.
 # sites_public_origin: https://sites.example.com
 port: 8700
@@ -21,11 +21,15 @@ agents:                             # ≥ 1 required, keyed by agent ID
   example-agent:                       # the key becomes the agent identity
     token: plaintext-token-here     # ≥ 16 chars enforced
 
-# Production uses an OIDC provider at the reverse proxy. Trust only its socket IP,
-# never X-Forwarded-For. Omit this section for an unprotected local instance;
-# browser mutation controls are then disabled.
-# browser_auth:
+# Production uses the forward-auth gateway's verified human identity (forward-auth-oidc
+# at the reverse proxy). Trust only the proxy's socket IP, never
+# X-Forwarded-For. Only members of allowed_groups (exact OIDC group names)
+# are admitted; an empty or missing list admits nobody. Omit this section for
+# an unprotected local instance; browser mutation controls are then disabled.
+# browser:
+#   issuer: https://id.example.com
 #   trusted_proxy_ips: [192.0.2.10]
+#   allowed_groups: [admins]
 
 # Optional read-only Kazi mapping. Omit for disabled mode.
 # Directly mount the provisioned token file; never put token contents in YAML.
