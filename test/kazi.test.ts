@@ -9,6 +9,13 @@ import { Kazi, type KaziConfig } from '../src/kazi.js';
 let root: string, server: Server, client: Kazi, config: KaziConfig;
 let handler: (res: ServerResponse) => void;
 let calls: number;
+// Real-time budgets must not decide a test that is not about them. A cold first
+// fetch in a loaded worker can take well over 100 ms, and a stalled worker can
+// outlive a short TTL. Success paths therefore get a deadline and TTL far above
+// any scheduling delay; TTL tests advance fake time by INTERVAL, and deadline
+// tests use DEADLINE against a server that never answers.
+const INTERVAL = 60_000;
+const DEADLINE = 100;
 const mapping = {agora_project:'garden',kazi_id:'K13',name:'Garden planning',status:'active'};
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(),'agora-kazi-'));
@@ -23,11 +30,12 @@ beforeEach(async () => {
   });
   await new Promise<void>((resolve) => server.listen(0,'127.0.0.1',resolve));
   const url = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
-  config = {base_url:url,web_url:url,token_file:token,refresh_interval:1000,timeout:100};
+  config = {base_url:url,web_url:url,token_file:token,refresh_interval:INTERVAL,timeout:30_000};
   client = new Kazi(config);
 });
 afterEach(async () => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
   await client.close();
   server.closeAllConnections();
   await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -64,13 +72,20 @@ describe('read-only Kazi projection', () => {
     expect(client.project('garden')).toBeNull();
   });
   it('bounds a timeout waiting for headers', async () => {
+    await client.close(); client = new Kazi({...config,timeout:DEADLINE});
     handler = () => {};
     await client.refresh(); expect(client.status).toBe('unavailable');
   });
   it('bounds a timeout waiting for the JSON body and retains previous data', async () => {
-    await client.refresh();
+    await client.close(); client = new Kazi({...config,timeout:DEADLINE});
+    // The seed fetch must succeed however slow the worker is, so only the
+    // hanging body is held to the configured deadline.
+    const timeout = vi.spyOn(AbortSignal,'timeout')
+      .mockImplementationOnce(() => new AbortController().signal);
+    await client.refresh(); expect(client.status).toBe('fresh');
     handler = (res) => {res.writeHead(200,{'content-type':'application/json'});res.write('[');};
     await client.refresh(); expect(client.status).toBe('stale');
+    expect(timeout).toHaveBeenLastCalledWith(DEADLINE);
   });
   it.each([
     null, {}, [{...mapping,kazi_id:'not-an-id'}], [{...mapping,agora_project:'../bad'}],
@@ -97,10 +112,10 @@ describe('read-only Kazi projection', () => {
     await client.refresh();
     vi.useFakeTimers({toFake:['Date','setInterval','clearInterval']});
     client.start();
-    vi.advanceTimersByTime(1001);
+    vi.advanceTimersByTime(INTERVAL + 1);
     expect(client.status).toBe('stale');
     await client.refresh(); expect(client.status).toBe('fresh'); expect(calls).toBe(2);
-    vi.advanceTimersByTime(1001);
+    vi.advanceTimersByTime(INTERVAL + 1);
     await client.ensureFresh(); await client.refresh();
     expect(client.status).toBe('fresh'); expect(calls).toBe(3);
     await client.close();
@@ -111,10 +126,13 @@ describe('read-only Kazi projection', () => {
     // Keep wall time real so the existing successful TTL is still fresh when
     // the interval fires. Network response latency must not skip that tick.
     vi.useFakeTimers({toFake:['setInterval','clearInterval']});
+    const fetches = vi.spyOn(globalThis,'fetch');
     client.start();
-    vi.advanceTimersByTime(1000);
-    await vi.waitFor(() => expect(calls).toBe(2),{timeout:500,interval:10});
+    vi.advanceTimersByTime(INTERVAL);
+    // The tick itself must issue the request; refresh() then joins it.
+    expect(fetches).toHaveBeenCalledTimes(1);
     await client.refresh();
+    expect(fetches).toHaveBeenCalledTimes(1); expect(calls).toBe(2);
   });
   it('is disabled with no config and never fetches', async () => {
     const disabled = new Kazi(); disabled.start();
