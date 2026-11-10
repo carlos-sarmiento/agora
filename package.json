@@ -19,7 +19,7 @@
     "@hono/node-server": "^2.0.8",
     "@mdit/plugin-tasklist": "^1.0.1",
     "@modelcontextprotocol/sdk": "1.32.2",
-    "@oripoto/nebartva-file-transfers": "2026.11.5",
+    "@oripoto/nebartva-file-transfers": "2026.11.9",
     "@oripoto/nebartva-resource": "0.2.0",
     "@shikijs/markdown-it": "^4.3.1",
     "hono": "4.13.16",

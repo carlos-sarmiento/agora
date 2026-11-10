@@ -4,12 +4,10 @@
 // file-transfer engine's VerifiedAccess. Request authorization, discovery
 // classification, and the grant callbacks all live in the package.
 import { z } from 'zod/v3';
-import { CHUNK_SIZE_BYTES, TransferFailure, sha256, type VerifiedAccess } from '@oripoto/nebartva-file-transfers';
+import { TransferFailure, type VerifiedAccess } from '@oripoto/nebartva-file-transfers';
 import {
   isResourceError, loadConfig, standingAccessPolicy, type ResourceConfig, type Verified,
 } from '@oripoto/nebartva-resource';
-import { bufferHonoBody } from '@oripoto/nebartva-resource/hono';
-import type { Context } from 'hono';
 
 /**
  * The `nebartva` block (authority_url, service_id, service_token or
@@ -55,15 +53,4 @@ export function transferFailure(error: unknown): unknown {
   if (error.status === 401) return new TransferFailure('unauthenticated', 'Verified Nebartva request required');
   if (error.status === 403) return new TransferFailure('permission_denied', 'Nebartva grant required');
   return new TransferFailure('unavailable', 'Nebartva authority unavailable');
-}
-
-/**
- * The body digest of a transfer PUT, computed from the received bytes. A
- * request carries at most one 8 MiB chunk, so it is buffered, hashed, and
- * replayed to the engine, which hashes the bytes it consumes again. Nothing
- * is read from the attestation.
- */
-export async function receivedBodyDigest(c: Context): Promise<string> {
-  try { return sha256(await bufferHonoBody(c, CHUNK_SIZE_BYTES)); }
-  catch (error) { throw transferFailure(error); }
 }

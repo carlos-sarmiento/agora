@@ -156,15 +156,19 @@ it('fails closed when Nebartva is configured without the engine and retires only
   expect(response.status).toBe(401);
 });
 
-it('authorizes a transfer PUT with the digest of the received chunk, never one read from the attestation', async () => {
+it('binds transfer PUTs to service-observed digests, never one read from the attestation', async () => {
   vi.restoreAllMocks(); // use the real authority adapter with a synthetic authority
   const bytes = Buffer.from('original chunk');
+  const tamperedBytes = Buffer.from('tampered chunk');
   const descriptor = await transfers.engine.prepareUpload(request, { operation: 'agora.artifact.publish', context: { project: 'demo', name: 'note.txt', kind: 'auto' }, filename: 'note.txt', mime_type: 'text/plain', size_bytes: bytes.length, sha256: sha256(bytes) });
   // The synthetic authority allows only an observed request bound to the original bytes.
   const observed: { body_sha256: string; path_query: string }[] = [];
-  const authority = vi.fn(async (_url: string, init: RequestInit) => {
+  const authority = vi.fn(async (url: string, init: RequestInit) => {
     const body = JSON.parse(init.body as string);
     observed.push(body.observed_request);
+    // An unknown transfer is authenticated (identity only) before not-found.
+    if (url.endsWith('/v1/request-authenticate'))
+      return new Response(JSON.stringify({ version: 'nebartva.request-authentication.v1', authenticated: false, reason: 'request_mismatch', retry: false }));
     expect(body.capability).toEqual({ type: 'agora.access', payload: { resource: 'agora' }, scope: 'session' });
     return new Response(JSON.stringify(body.observed_request.body_sha256 === sha256(bytes)
       ? { version: 'nebartva.request-authorization.v1', allowed: true, grant_id: 'grant', scope: 'agent', expires_at: null, retry: false,
@@ -173,20 +177,28 @@ it('authorizes a transfer PUT with the digest of the received chunk, never one r
   });
   vi.stubGlobal('fetch', authority);
   try {
-    const { app } = buildApp({ config, store: h.store, staging: new Staging({ stagingDir: `${h.root}/legacy`, claimMs: 30 * 60_000, now: Date.now }), gitops: h.gitops, repoDir: h.repoDir, now: Date.now, version: '2026.11.5', transfers });
-    const put = (body: Buffer) => app.request(`/mcp/transfers/${descriptor.transfer_id}/content`, { method: 'PUT', body,
+    const { app } = buildApp({ config, store: h.store, staging: new Staging({ stagingDir: `${h.root}/legacy`, claimMs: 30 * 60_000, now: Date.now }), gitops: h.gitops, repoDir: h.repoDir, now: Date.now, version: '2026.11.9', transfers });
+    const put = (id: string, body: Buffer) => app.request(`/mcp/transfers/${id}/content`, { method: 'PUT', body,
       headers: { 'Nebartva-Request': 'opaque.attestation.claiming-the-original', 'Content-Type': 'application/octet-stream' } });
-    const tampered = await put(Buffer.from('tampered chunk'));
-    expect(tampered.status).toBe(403);
-    expect(observed[0]).toMatchObject({ body_sha256: sha256(Buffer.from('tampered chunk')), path_query: `/mcp/transfers/${descriptor.transfer_id}/content` });
+    // A whole-file PUT to a known upload is bound to the digest reserved by
+    // prepareUpload; the streamed bytes must then match it before ready.
+    const tampered = await put(descriptor.transfer_id, tamperedBytes);
+    expect(observed[0]).toMatchObject({ body_sha256: sha256(bytes), path_query: `/mcp/transfers/${descriptor.transfer_id}/content` });
+    expect(tampered.status).toBe(400);
     expect((await transfers.engine.status(request, descriptor.transfer_id)).status).not.toBe('ready');
-    const good = await put(bytes);
+    const good = await put(descriptor.transfer_id, bytes);
     expect(good.status).toBe(200);
     expect(observed[1]!.body_sha256).toBe(sha256(bytes));
     expect((await transfers.engine.status(request, descriptor.transfer_id)).status).toBe('ready');
-    const oversized = await put(Buffer.alloc(8 * 1024 * 1024 + 1));
+    // Any other PUT (here an unknown ID) is buffered and bound to the digest
+    // of the received bytes, so the authority refuses mismatched bytes.
+    const unknown = globalThis.crypto.randomUUID();
+    const unknownPut = await put(unknown, tamperedBytes);
+    expect(unknownPut.status).toBe(401);
+    expect(observed[2]).toMatchObject({ body_sha256: sha256(tamperedBytes), path_query: `/mcp/transfers/${unknown}/content` });
+    const oversized = await put(unknown, Buffer.alloc(8 * 1024 * 1024 + 1));
     expect(oversized.status).toBe(413);
-    expect(authority).toHaveBeenCalledTimes(2);
+    expect(authority).toHaveBeenCalledTimes(3);
   } finally { vi.unstubAllGlobals(); }
 });
 it('preserves a trusted textual HTTPS origin, including host casing and explicit default port', async () => {

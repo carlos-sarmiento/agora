@@ -7,7 +7,7 @@ import { registerKnowledgeRoutes } from './routes/knowledge.js';
 // (both bearer-guarded), the P4 web viewer/dashboard routes (routes/web.ts,
 // §5.10), and the P5 special routes + /healthz, which live in web.ts.
 
-import { agoraValidationPolicy, receivedBodyDigest, verifiedAccess } from './nebartva.js';
+import { agoraValidationPolicy, verifiedAccess } from './nebartva.js';
 import { Authorizer, MAX_BODY_LIMIT, REVOCATIONS_PATH, VALIDATE_PATH, headerValues as attestationValues, revocationHandler, validationHandler, type Verified } from '@oripoto/nebartva-resource';
 import { getVerified, honoHeaders, nebartva, runHonoCallback } from '@oripoto/nebartva-resource/hono';
 import { timingSafeEqual } from 'node:crypto';
@@ -239,8 +239,6 @@ export function buildApp(deps: ServerDeps): BuiltApp {
     registerHono(app, deps.transfers.engine, {
       request: context => ({ context: context as import('hono').Context<AppEnv> }),
       pathQuery: context => (context.env?.incoming?.url as string | undefined) ?? new URL(context.req.url).pathname + new URL(context.req.url).search,
-      // Computed from the received chunk, never read from the attestation.
-      claimedBodyDigest: receivedBodyDigest,
     });
     app.post('/upload', c => c.json({ error: 'retired', message: 'Use files_prepare_upload and nebartva-http upload' }, 410));
   } else registerUploadRoute(app, bearerAuth, { config, staging, now });
