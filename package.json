@@ -20,7 +20,7 @@
     "@mdit/plugin-tasklist": "^1.0.1",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@oripoto/nebartva-file-transfers": "2026.11.9",
-    "@oripoto/nebartva-resource": "0.2.0",
+    "@oripoto/nebartva-resource": "1.1.0",
     "@shikijs/markdown-it": "^4.3.1",
     "hono": "4.13.16",
     "html-to-text": "^10.0.1",
