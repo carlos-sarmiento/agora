@@ -18,6 +18,10 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { JsonObject } from '@oripoto/nebartva-file-transfers';
 import { makeHarness, type Harness } from './harness.js';
 
+// The fake authority is a stubbed global fetch; see fetch-authority.ts.
+vi.mock('@oripoto/nebartva-resource', async importOriginal =>
+  (await import('./fetch-authority.js')).withFetchTransport(await importOriginal()));
+
 let h: Harness;
 let transfers: AgoraTransfers;
 let config: Config;

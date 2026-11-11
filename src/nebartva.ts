@@ -33,15 +33,16 @@ export const NebartvaSchema = z.unknown().transform((value, ctx): ResourceConfig
 export const agoraValidationPolicy = standingAccessPolicy('agora',
   'Access Agora artifacts and knowledge as the authenticated agent.', 'Agora access');
 
-/** How long a standing allow stays usable for one request's transfer admission. */
-const STANDING_ADMISSION_SECONDS = 300;
-
-/** The engine's view of a verified request: always the authority's principal. */
-export function verifiedAccess(verified: Verified, now = Date.now()): VerifiedAccess {
+/**
+ * The engine's view of a verified request: always the authority's principal.
+ * A standing allow has no expiry, which the engine takes as `null` (its own
+ * per-request deadlines still apply).
+ */
+export function verifiedAccess(verified: Verified): VerifiedAccess {
   return {
     agentId: verified.agentId,
     sessionFingerprint: verified.principal.sessionFingerprint,
-    grantExpiresAt: verified.expiresAt ?? Math.floor(now / 1000) + STANDING_ADMISSION_SECONDS,
+    grantExpiresAt: verified.expiresAt,
   };
 }
 

@@ -48,6 +48,9 @@ malformed or already-expired allows. A denial answers 403 with
 `{"error":"grant_required","service":"agora","type":"agora.access",
 "payload":{"resource":"agora"},"reason":...}` so the agent can request the
 exact grant.
+An exact replay of an attestation already used answers 401 with the category
+`replay_detected` (on a transfer request, the transfer `unauthenticated`
+error); sign a fresh request instead of retrying it.
 
 After authentication alone, without a grant, agents may call only MCP setup
 and schema discovery on `/mcp`: `initialize`, the 2026-07-28 protocol's

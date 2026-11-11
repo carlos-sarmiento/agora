@@ -3,9 +3,14 @@ import { Hono } from 'hono';
 import { createHash } from 'node:crypto';
 import type { Config } from '../src/config.js';
 import { serve } from '@hono/node-server';
-import { decodeValidationRequest } from '@oripoto/nebartva-resource';
+import { decodeValidationRequest, ResourceError, type Verified } from '@oripoto/nebartva-resource';
+import { TransferFailure } from '@oripoto/nebartva-file-transfers';
 import { makeBearerAuth, NODE_SERVER_OPTIONS, type AppEnv } from '../src/server.js';
-import { agoraValidationPolicy, NebartvaSchema } from '../src/nebartva.js';
+import { agoraValidationPolicy, NebartvaSchema, transferFailure, verifiedAccess } from '../src/nebartva.js';
+
+// The fake authority is a stubbed global fetch; see fetch-authority.ts.
+vi.mock('@oripoto/nebartva-resource', async importOriginal =>
+  (await import('./fetch-authority.js')).withFetchTransport(await importOriginal()));
 
 const nebartva = NebartvaSchema.parse({ authority_url: 'https://authority.example', service_id: 'agora',
   service_token: 's'.repeat(32), validation_token: 'v'.repeat(32) });
@@ -51,12 +56,46 @@ it.each([
     body_sha256: createHash('sha256').update('{}').digest('base64url') });
 });
 
-it.each([{ retry: true }, { expires_at: 1 }, { grant_id: true }, { grant_id: '' }, { grant_id: undefined },
+it.each([{ expires_at: 1 }, { grant_id: true }, { grant_id: '' }, { grant_id: undefined },
   { version: 'wrong' }, { expires_at: 'never' }, { scope: 'global' }, { scope: undefined }, { reason: 'unexpected' }])('rejects malformed allow %j', async (change) => {
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ...allow, ...change }))));
   const app = new Hono<AppEnv>();
   app.post('/mcp', makeBearerAuth(config), (c) => c.json({ actor: c.get('identity') }));
   expect((await app.request('/mcp', { method: 'POST', headers: { 'nebartva-request': attestation('{}') }, body: '{}' })).status).toBe(503);
+});
+
+// nebartva-resource 1.3.0: an exact replay (the recorded allow repeated with
+// retry: true, or an authentication refused with reason replay_detected) is a
+// 401 replay_detected, not a retryable 503.
+it('refuses an exact replay as 401 replay_detected on both paths', async () => {
+  const app = new Hono<AppEnv>();
+  const executed = vi.fn();
+  app.post('/mcp', makeBearerAuth(config), (c) => { executed(); return c.json({}); });
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ...allow, retry: true }))));
+  const call = JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'search', arguments: {} } });
+  const replayed = await app.request('/mcp', { method: 'POST', headers: { 'nebartva-request': attestation(call) }, body: call });
+  expect(replayed.status).toBe(401);
+  expect(JSON.stringify(await replayed.json())).toContain('replay_detected');
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ version: 'nebartva.request-authentication.v1',
+    authenticated: false, reason: 'replay_detected', retry: false }))));
+  const list = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+  const discovery = await app.request('/mcp', { method: 'POST', headers: { 'nebartva-request': attestation(list) }, body: list });
+  expect(discovery.status).toBe(401);
+  expect(JSON.stringify(await discovery.json())).toContain('replay_detected');
+  expect(executed).not.toHaveBeenCalled();
+});
+
+it('maps package refusals and verified principals onto the transfer engine', () => {
+  // A replay on a transfer request is unauthenticated (401), not unavailable.
+  const replay = transferFailure(new ResourceError('replay_detected', 'replayed'));
+  expect(replay).toBeInstanceOf(TransferFailure);
+  expect((replay as TransferFailure).code).toBe('unauthenticated');
+  expect((transferFailure(new ResourceError('authority_unavailable', 'down')) as TransferFailure).code).toBe('unavailable');
+  // A standing allow carries no expiry; file-transfers 2026.11.10+ takes null.
+  const verified = (expiresAt: number | null) => ({ kind: 'authorization', agentId: 'writer', expiresAt,
+    principal: { agentId: 'writer', runtimeId: 'runtime-1', sessionFingerprint: 'keyed-session' } }) as unknown as Verified;
+  expect(verifiedAccess(verified(null))).toEqual({ agentId: 'writer', sessionFingerprint: 'keyed-session', grantExpiresAt: null });
+  expect(verifiedAccess(verified(4102444800)).grantExpiresAt).toBe(4102444800);
 });
 
 const validation = (change: object = {}) => decodeValidationRequest({ agent_id: 'writer', session_fingerprint: 'session',
