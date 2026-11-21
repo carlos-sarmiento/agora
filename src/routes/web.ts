@@ -59,7 +59,6 @@ function notFound(c: Context<AppEnv>): Response {
   return c.html(notFoundPage(), 404);
 }
 
-/** Stream a file as raw bytes with the given disposition. */
 /**
  * Artifacts served from the sites origin: static sites, and single HTML files
  * so their scripts get a real origin with working browser storage. The main
@@ -69,6 +68,7 @@ export function servedFromSitesOrigin(meta: Pick<ArtifactMeta, 'kind' | 'name'> 
   return meta !== undefined && (meta.kind === 'static_site' || (meta.kind === 'file' && extOf(meta.name) === 'html'));
 }
 
+/** Stream a file as raw bytes with the given disposition. */
 function serveRaw(
   c: Context<AppEnv>,
   abs: string,
