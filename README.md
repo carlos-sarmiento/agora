@@ -292,7 +292,8 @@ cookies must be HttpOnly and Secure, never readable by uploaded JavaScript.
 Production uses `sites.example.com` behind `forward-auth-oidc`, with the
 same group admission as the library. A separate registrable
 domain provides stronger cookie isolation. The
-content host serves only GET/HEAD requests for published static site members; the
+content host serves only GET/HEAD requests for published static site members
+and single-file HTML artifacts at their exact `/{project}/{name}` URL; the
 library, APIs, MCP, uploads and application assets are unavailable there.
 Proxy/DNS/certificate setup is required before enabling this setting.
 
@@ -344,8 +345,14 @@ Content HTML keeps a CSP sandbox but permits its own content origin, so browser
 storage and native asset requests work. All bundles share that content origin
 and its storage; it is separate from the library origin. Uploaded JavaScript
 cannot read or mutate the library through its authenticated browser APIs.
-Standalone HTML on the library origin retains the opaque sandbox.
-`?raw=1` returns the same original bytes on the content host. Responses are
+Single-file HTML artifacts run on the content host too: their library URL
+`/{project}/{name}` redirects (302, query preserved) to the same path on
+`sites_public_origin`, where scripts get the same storage. They share that
+origin and storage with static sites and each other. `?raw=1` on the library
+origin still returns the bytes there under the opaque sandbox (no storage).
+Without `sites_public_origin`, standalone HTML stays on the library origin
+under the opaque sandbox.
+For static sites, `?raw=1` returns the same original bytes on the content host. Responses are
 private/no-store when browser authentication is enabled, so overwrites appear
 on reload. A multi-request page load overlapping an overwrite can span versions;
 use versioned bundle names if you require an immutable site release.
@@ -610,8 +617,9 @@ leaves exact `/.well-known/openapi.json` public.
 Bearer artifact requests bypass interactive login but still require valid
 application credentials. With human protection enabled, `/healthz` returns
 only readiness status. Rich HTML artifacts cannot inherit the library's
-authenticated origin. Standalone HTML uses an opaque sandbox; static sites use
-the separate content origin and its storage. Legacy website bundles return
+authenticated origin. Static sites and single-file HTML run on the separate
+content origin with its storage; on the library origin, HTML and SVG always use
+an opaque sandbox. Legacy website bundles return
 migration errors.
 
 Production configuration remains in the deployment's configuration repository, with credentials in

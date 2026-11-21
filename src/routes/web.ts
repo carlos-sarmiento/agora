@@ -60,6 +60,15 @@ function notFound(c: Context<AppEnv>): Response {
 }
 
 /** Stream a file as raw bytes with the given disposition. */
+/**
+ * Artifacts served from the sites origin: static sites, and single HTML files
+ * so their scripts get a real origin with working browser storage. The main
+ * origin never runs either with same-origin access.
+ */
+export function servedFromSitesOrigin(meta: Pick<ArtifactMeta, 'kind' | 'name'> | undefined): boolean {
+  return meta !== undefined && (meta.kind === 'static_site' || (meta.kind === 'file' && extOf(meta.name) === 'html'));
+}
+
 function serveRaw(
   c: Context<AppEnv>,
   abs: string,
@@ -196,6 +205,14 @@ export function registerWebRoutes(app: Hono<AppEnv>, deps: WebDeps): void {
     const meta = store.get(project, name);
     if (!meta) return notFound(c);
 
+    // A single HTML file on the sites origin is always its own raw bytes.
+    if (c.get('staticOrigin') && meta.kind === 'file') {
+      const abs = store.artifactAbs(project, name);
+      if (!fileExists(abs)) return missingBacking(c, project, name);
+      c.header('Cache-Control', 'no-cache');
+      return serveRaw(c, abs, name, 'inline');
+    }
+
     // (3) ?raw=1 BEFORE any redirect. Bundle root + raw ⇒ 404.
     if (raw) {
       if (meta.kind === 'bundle' || meta.kind === 'static_site') return notFound(c);
@@ -207,6 +224,12 @@ export function registerWebRoutes(app: Hono<AppEnv>, deps: WebDeps): void {
     // (4) bundle redirect: bundle root ⇒ 302 to trailing-slash form.
     if (meta.kind === 'bundle' || meta.kind === 'static_site') {
       return c.redirect(`${meta.kind === 'static_site' ? deps.sitesOrigin ?? '' : ''}/${project}/${name}/${new URL(c.req.url).search}`, 302);
+    }
+
+    // Single HTML files run on the sites origin, where scripts may use
+    // localStorage. ?raw=1 above stays on this origin, still sandboxed.
+    if (deps.sitesOrigin && servedFromSitesOrigin(meta)) {
+      return c.redirect(`${deps.sitesOrigin}/${project}/${name}${new URL(c.req.url).search}`, 302);
     }
 
     // (5) viewer routing for single files.

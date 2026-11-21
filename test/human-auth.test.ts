@@ -401,6 +401,64 @@ describe('published static sites on the content hostname', () => {
   });
 });
 
+describe('single HTML files on the content hostname', () => {
+  it('redirect from the library origin and run with same-origin access only on the content hostname', async () => {
+    const f = await startBundleFixture({ staticServing: true });
+    try {
+      await f.publishFile('planner.html', '<!doctype html><p>Synthetic planner</p>');
+      await f.publishFile('notes.md', '# Synthetic notes');
+      await f.publishFile('icon.svg', '<svg xmlns="http://www.w3.org/2000/svg"/>');
+      const cookie = { cookie: 'fixture_session=authenticated' };
+      const mainPort = Number(new URL(f.base).port), mainHost = new URL(f.base).host;
+      const sitesHost = new URL(f.staticBase).host;
+
+      // The normal library URL (and its mixed-case spelling) redirects, keeping the query.
+      const viaLibrary = await send(mainPort, '/fixture/planner.html?tab=2', cookie, mainHost);
+      expect(viaLibrary.status).toBe(302);
+      expect(viaLibrary.headers.location).toBe(f.staticBase + '/fixture/planner.html?tab=2');
+      expect((await send(mainPort, '/Fixture/Planner.html', cookie, mainHost)).headers.location)
+        .toBe(f.staticBase + '/fixture/planner.html');
+
+      const onSites = await send(mainPort, '/fixture/planner.html?tab=2', cookie, sitesHost);
+      expect(onSites.status).toBe(200);
+      expect(onSites.body).toContain('Synthetic planner');
+      expect(onSites.headers['content-type']).toMatch(/^text\/html/);
+      expect(onSites.headers['content-security-policy']).toBe('sandbox allow-scripts allow-downloads allow-forms allow-popups allow-same-origin');
+      expect(onSites.headers['referrer-policy']).toBe('no-referrer');
+      expect((await send(mainPort, '/fixture/planner.html', cookie, sitesHost, 'HEAD')).status).toBe(200);
+      expect((await send(mainPort, '/fixture/planner.html?raw=1', cookie, sitesHost)).status).toBe(200);
+
+      // ?raw=1 stays on the library origin and stays sandboxed without same-origin.
+      const raw = await send(mainPort, '/fixture/planner.html?raw=1', cookie, mainHost);
+      expect(raw.status).toBe(200);
+      expect(raw.headers['content-security-policy']).toBe('sandbox allow-scripts allow-downloads allow-forms allow-popups');
+      const svg = await send(mainPort, '/fixture/icon.svg?raw=1', cookie, mainHost);
+      expect(svg.headers['content-security-policy']).not.toContain('allow-same-origin');
+
+      // The content hostname exposes nothing else: other kinds, subpaths, writes, library, APIs.
+      for (const path of ['/fixture/notes.md', '/fixture/icon.svg', '/fixture/planner.html/', '/fixture/planner.html/x',
+        '/', '/library', '/api/csrf', '/api/organization', '/mcp', '/upload', '/fixture', '/fixture/missing.html']) {
+        expect([path, (await send(mainPort, path, cookie, sitesHost)).status]).toEqual([path, 404]);
+      }
+      expect((await send(mainPort, '/fixture/planner.html', { ...cookie, 'content-type': 'text/plain' }, sitesHost, 'POST', 'x')).status).toBe(404);
+      // Straight to the backend, the content hostname still needs a gateway identity.
+      expect((await send(Number(new URL(f.inner).port), '/fixture/planner.html', {}, sitesHost)).status).toBe(401);
+      // Other single files keep their library viewers.
+      expect((await send(mainPort, '/fixture/notes.md', cookie, mainHost)).status).toBe(200);
+    } finally { await f.close(); }
+  });
+
+  it('stay on the library origin, sandboxed, when no content hostname is configured', async () => {
+    const f = await startBundleFixture();
+    try {
+      await f.publishFile('planner.html', '<p>Synthetic planner</p>');
+      const page = await send(Number(new URL(f.base).port), '/fixture/planner.html', { cookie: 'fixture_session=authenticated' }, new URL(f.base).host);
+      expect(page.status).toBe(200);
+      expect(page.headers['content-security-policy']).toBe('sandbox allow-scripts allow-downloads allow-forms allow-popups');
+    } finally { await f.close(); }
+  });
+});
+
 describe('CSRF token binding', () => {
   const binding = { origin: 'https://agora.example.test', issuer: ISSUER, subject: SUBJECT, session: 's1' };
   it('verifies only the exact origin, issuer, subject and session it was issued for', () => {

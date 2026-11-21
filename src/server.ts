@@ -21,8 +21,9 @@ import type { Staging } from './staging.js';
 import { Sweeper } from './sweeper.js';
 import { registerMcpRoutes } from './routes/mcp.js';
 import { registerUploadRoute } from './routes/upload.js';
-import { registerWebRoutes } from './routes/web.js';
+import { registerWebRoutes, servedFromSitesOrigin } from './routes/web.js';
 import { notFoundPage } from './templates/notfound.js';
+import { normalizeName } from './names.js';
 import { buildMcpServer, type McpDeps } from './mcp-tools.js';
 import { openApiDocument } from './openapi.js';
 import { authenticateBrowser, headerValues } from './human-auth.js';
@@ -147,9 +148,12 @@ export function buildApp(deps: ServerDeps): BuiltApp {
     if (staticOrigin) {
       // This hostname must never expose the library, APIs, upload or MCP,
       // even to authenticated clients. Do not trust X-Forwarded-Host.
-      const [project, name] = c.req.path.split('/').slice(1, 3);
-      if (!['GET', 'HEAD'].includes(c.req.method) ||
-          !project || !name || store.get(project, name)?.kind !== 'static_site') {
+      // Only static sites and single HTML files (at their exact URL) live here.
+      const segments = c.req.path.split('/').slice(1);
+      const [project, name] = segments;
+      const meta = project && name ? store.get(normalizeName(project), normalizeName(name)) : undefined;
+      if (!['GET', 'HEAD'].includes(c.req.method) || !servedFromSitesOrigin(meta) ||
+          (meta!.kind === 'file' && segments.length !== 2)) {
         return c.text('Not found', 404);
       }
     }
