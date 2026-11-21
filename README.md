@@ -564,6 +564,21 @@ percent-decodes to a machine path (such as an encoded slash in
 `/mcp%2Ftransfers%2F`). The retired
 `X-Forwarded-User` header is ignored.
 
+### Agent browsers with a domain grant
+
+An agent's isolated browser holding an approved Nebartva session
+`proxy.domain_access` grant for Agora's host arrives through the same
+`forward-auth-oidc` middleware as `Remote-Kind: agent`,
+`Remote-Issuer: nebartva`, the agent id as `Remote-User`, a session
+fingerprint and `Remote-Groups: admins`. Agora admits it with the same trusted
+peer, own-hostname, session and `allowed_groups` checks as a human (the
+subject must be a Nebartva agent id), and otherwise answers 401
+`authentication_required`. Such an agent may only read: `GET` and `HEAD`
+work like a human's, every other method gets 403 `agent_read_only`, and it
+never receives a CSRF token, edit controls or a human attribution. Agents
+change the library through the MCP, where each operation is checked against
+its own grant. Rich artifacts keep their opaque sandbox for agents too.
+
 Agora attributes human actions to `human:<subject>`, for example in library
 commit messages, with the strictly percent-decoded `Remote-Name` beside it when
 present. `Remote-Email` is unverified and never authorizes or keys anything.

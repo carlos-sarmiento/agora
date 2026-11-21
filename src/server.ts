@@ -25,7 +25,7 @@ import { registerWebRoutes } from './routes/web.js';
 import { notFoundPage } from './templates/notfound.js';
 import { buildMcpServer, type McpDeps } from './mcp-tools.js';
 import { openApiDocument } from './openapi.js';
-import { authenticateHuman, headerValues } from './human-auth.js';
+import { authenticateBrowser, headerValues } from './human-auth.js';
 import { CSRF_HEADER, CsrfTokens, type CsrfBinding } from './csrf.js';
 
 /** Issues session-bound CSRF tokens for human browser writes. */
@@ -161,11 +161,13 @@ export function buildApp(deps: ServerDeps): BuiltApp {
       if (rejected) return rejected;
     } else {
     if (config.browser) {
-      // Only the forward-auth gateway's verified human headers, from the exact proxy
-      // socket peer and for Agora's own hostnames, identify a human.
+      // Only the forward-auth gateway's verified identity headers, from the exact proxy
+      // socket peer and for Agora's own hostnames, identify a browser caller:
+      // an OIDC-authenticated human, or an agent's isolated browser holding an approved
+      // Nebartva domain grant.
       const result = decodesToMachinePath(c.req.path)
         ? { ok: false, status: 401, error: 'authentication_required' } as const
-        : authenticateHuman(config.browser, ownHosts(config), {
+        : authenticateBrowser(config.browser, ownHosts(config), {
           peer: c.env?.incoming?.socket.remoteAddress,
           rawHeaders: c.env?.incoming?.rawHeaders,
         });
@@ -173,6 +175,15 @@ export function buildApp(deps: ServerDeps): BuiltApp {
         c.header('Cache-Control', 'private, no-store');
         return c.json({ error: result.error }, result.status);
       }
+      if (result.identity.kind === 'agent') {
+        // A granted agent may view what the operator can view, never change it:
+        // no human flag, no CSRF binding, every write 403. Agent writes go
+        // through the MCP, where each operation is checked against its grant.
+        c.header('Cache-Control', 'private, no-store');
+        if (!['GET', 'HEAD'].includes(c.req.method)) return c.json({ error: 'agent_read_only' }, 403);
+        c.set('identity', result.identity.principal);
+        await next();
+      } else {
       c.set('identity', result.identity.principal);
       c.set('human', true);
       c.set('humanName', result.identity.name);
@@ -194,8 +205,9 @@ export function buildApp(deps: ServerDeps): BuiltApp {
         if (tokens.length !== 1 || !csrf.verify(tokens[0], binding))
           return c.json({ error: 'csrf_token_invalid' }, 403);
       }
-    }
-    await next();
+      await next();
+      }
+    } else await next();
     }
     if (config.browser && c.get('rawArtifact') && (/^(text\/html|image\/svg\+xml)(;|$)/.test(c.res.headers.get('content-type') ?? ''))) {
       // Rich artifacts can execute scripts, but cannot inherit the library's

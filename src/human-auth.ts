@@ -43,6 +43,30 @@ export interface HumanIdentity {
   email?: string;
 }
 
+/**
+ * An agent the forward-auth gateway admitted with an approved Nebartva session
+ * `proxy.domain_access` grant for this host (the agent's isolated browser).
+ * Kind `agent`, issuer `nebartva`, subject = the agent id. Never a human: it
+ * gets no CSRF binding and no browser writes.
+ */
+export interface AgentIdentity {
+  /** Audit principal: the plain agent id, as on Agora's MCP surface. */
+  principal: string;
+  agentId: string;
+  /** Opaque fingerprint of the agent session; an identifier, never a credential. */
+  session: string;
+  groups: string[];
+}
+
+/** The forward-auth gateway's fixed issuer for agents admitted by a Nebartva domain grant. */
+export const GRANT_ISSUER = 'nebartva';
+/** Nebartva agent id grammar. */
+const AGENT_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+export type BrowserIdentity =
+  | ({ kind: 'human' } & HumanIdentity)
+  | ({ kind: 'agent' } & AgentIdentity);
+
 export type HumanAuthResult =
   | { ok: true; identity: HumanIdentity }
   | { ok: false; status: 401; error: 'authentication_required' }
@@ -157,6 +181,44 @@ export function authenticateHuman(
   const email = auditEmail(raw);
   if (email !== undefined) identity.email = email;
   return { ok: true, identity };
+}
+
+export type BrowserAuthResult =
+  | { ok: true; identity: BrowserIdentity }
+  | { ok: false; status: 401; error: 'authentication_required' }
+  | { ok: false; status: 403; error: 'group_not_allowed' };
+
+/**
+ * Verifies a gateway-asserted browser caller: an OIDC-authenticated human, or an agent
+ * whose isolated browser holds an approved Nebartva domain grant. Both need
+ * the trusted proxy peer, one of Agora's own hosts, a session fingerprint and
+ * a group from `allowed_groups`. The caller decides what an agent may do.
+ */
+export function authenticateBrowser(
+  config: BrowserConfig,
+  hosts: readonly string[],
+  request: HumanRequest,
+): BrowserAuthResult {
+  const raw = request.rawHeaders;
+  if (!raw || single(raw, 'remote-kind') !== 'agent') {
+    const result = authenticateHuman(config, hosts, request);
+    return result.ok ? { ok: true, identity: { kind: 'human', ...result.identity } } : result;
+  }
+  const peer = socketPeer(request.peer);
+  if (!peer || !config.trusted_proxy_ips.includes(peer)) return UNAUTHENTICATED;
+  const host = single(raw, 'host');
+  if (host === undefined || !hosts.includes(host.toLowerCase())) return UNAUTHENTICATED;
+  if (single(raw, 'remote-issuer') !== GRANT_ISSUER) return UNAUTHENTICATED;
+  const agentId = single(raw, 'remote-user');
+  const session = single(raw, 'remote-session');
+  if (!agentId || !AGENT_ID.test(agentId)) return UNAUTHENTICATED;
+  if (!session || !/^[\x21-\x7e]{1,512}$/.test(session)) return UNAUTHENTICATED;
+  const groups = parseGroups(raw);
+  if (groups === undefined) return UNAUTHENTICATED;
+  if (!groups.some((group) => config.allowed_groups.includes(group))) {
+    return { ok: false, status: 403, error: 'group_not_allowed' };
+  }
+  return { ok: true, identity: { kind: 'agent', principal: agentId, agentId, session, groups } };
 }
 
 /** `human:<subject>` with the display name beside it, for audit records. */

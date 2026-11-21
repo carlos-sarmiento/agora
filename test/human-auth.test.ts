@@ -17,6 +17,14 @@ const ISSUER = 'https://id.example.test';
 const SUBJECT = '00000000-0000-4000-8000-000000000001';
 const TOKEN = 'a-test-token-12345678';
 
+/** What the forward-auth gateway sends for an agent's isolated browser holding a domain grant. */
+function agent(overrides: Record<string, string | string[] | undefined> = {}): OutgoingHttpHeaders {
+  return human({
+    'remote-kind': 'agent', 'remote-issuer': 'nebartva', 'remote-user': 'helper',
+    'remote-session': 'synthetic-agent-session', 'remote-groups': 'admins', ...overrides,
+  });
+}
+
 function human(overrides: Record<string, string | string[] | undefined> = {}): OutgoingHttpHeaders {
   const headers: Record<string, string | string[] | undefined> = {
     'remote-kind': 'human',
@@ -237,6 +245,58 @@ describe('gateway human admission', () => {
     const message = h.lastCommitMessage();
     expect(message).toBe(`organize: by human:${SUBJECT} (José Q.)`);
     expect(message).not.toContain('unverified@example.test');
+  });
+
+  describe('agent browser with a Nebartva domain grant', () => {
+    it('may read pages, artifacts and the library', async () => {
+      const note = await send(port, '/home/note.txt', agent());
+      expect(note.status).toBe(200);
+      expect(note.headers['cache-control']).toBe('private, no-store');
+      expect((await send(port, '/library', agent())).status).toBe(200);
+      expect((await send(port, '/home/note.txt', agent(), `127.0.0.1:${port}`, 'HEAD')).status).toBe(200);
+    });
+
+    it('never writes and never gets a CSRF token', async () => {
+      const before = h.repoRev();
+      const response = await write(agent());
+      expect(response.status).toBe(403);
+      expect(JSON.parse(response.body)).toEqual({ error: 'agent_read_only' });
+      // Even a token minted for a human session does not let an agent write.
+      expect((await write(agent({ 'x-csrf-token': await csrfToken() }))).status).toBe(403);
+      expect(h.repoRev()).toBe(before);
+      expect((await send(port, '/api/csrf', agent())).status).toBe(403);
+    });
+
+    it.each([
+      ['the human issuer', { 'remote-issuer': ISSUER }],
+      ['another issuer', { 'remote-issuer': 'https://nebartva.evil.test' }],
+      ['a missing subject', { 'remote-user': undefined }],
+      ['a subject outside the agent id grammar', { 'remote-user': 'Helper Agent' }],
+      ['a duplicate subject', { 'remote-user': ['helper', 'scout'] }],
+      ['a missing session', { 'remote-session': undefined }],
+      ['missing Remote-Groups', { 'remote-groups': undefined }],
+      ['a duplicate kind', { 'remote-kind': ['agent', 'agent'] }],
+    ])('rejects %s with 401 authentication_required', async (_label, overrides) => {
+      const response = await send(port, '/home/note.txt', agent(overrides));
+      expect(response.status).toBe(401);
+      expect(JSON.parse(response.body)).toEqual({ error: 'authentication_required' });
+    });
+
+    it('applies allowed_groups like a human', async () => {
+      const response = await send(port, '/home/note.txt', agent({ 'remote-groups': 'users' }));
+      expect(response.status).toBe(403);
+      expect(JSON.parse(response.body)).toEqual({ error: 'group_not_allowed' });
+    });
+
+    it('requires the trusted proxy peer and one of Agora\'s own hostnames', async () => {
+      expect((await send(port, '/home/note.txt', agent(), 'other.test')).status).toBe(401);
+      config.browser!.trusted_proxy_ips = ['192.0.2.1'];
+      expect((await send(port, '/home/note.txt', agent())).status).toBe(401);
+    });
+
+    it('distrusts agent headers on paths that decode to a machine route', async () => {
+      expect((await send(port, '/mcp%2Ftransfers%2Fx', agent())).status).toBe(401);
+    });
   });
 
   describe('session-bound CSRF tokens', () => {
