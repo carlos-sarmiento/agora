@@ -175,6 +175,7 @@ describe('P2 gate — MCP endpoint + tools (real serve, port 0)', () => {
       [
         'browse_knowledge', 'search_knowledge', 'read_document',
         'write_document', 'edit_document', 'organize_knowledge',
+        'list_comments', 'add_comment', 'reply_comment', 'set_comment_status',
         'delete_artifact',
         'get_artifact',
         'get_gallery',

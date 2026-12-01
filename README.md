@@ -8,7 +8,7 @@ One process serves three surfaces:
   `/{project}/{name}`, galleries at `/{project}/gallery/{name}`, raw bytes via
   `?raw=1`;
 - a **bearer-authenticated MCP endpoint** at `POST /mcp` (streamable HTTP,
-  stateless, fourteen tools);
+  stateless, eighteen tools);
 - a **bearer-authenticated upload endpoint** at `POST /upload` that streams up
   to 1 GB into staging and returns a claim handle.
 
@@ -503,6 +503,63 @@ The additional MCP tools are:
 - `edit_document`: ordered exact text replacements applied atomically. Each
   `old_text` must match exactly once; stale revisions reject the entire edit.
 - `organize_knowledge`: create folders, move/rename documents, or move folders.
+
+## Document comments
+
+People and agents can leave comment threads on Markdown documents. There is no
+database. Each thread is a small JSON record at
+`.comments/{project}/{name}/{thread}.json` (status, anchor, message count, and
+its first and latest message clipped to 400 characters), with one file per
+message under `.comments/{project}/{name}/{thread}/`, in the artifacts Git
+repository. Listing threads reads only the records; a thread's full history is
+read a page at a time. Every comment, reply, resolve, or reopen is one commit
+(`comment: …`, `comment reply: …`, `comment resolve: …`,
+`comment reopen: …`). Moving or renaming a document keeps its comments because
+its stable ID does not change. Deleting or expiring a document removes its
+comments in the same commit.
+
+A thread is anchored to exact Markdown source: its offsets, the quoted text, and
+some surrounding context. When a document changes, the publish that changes it
+also moves its threads, in the same commit. Edits outside the quoted text shift
+the offsets. If an edit touches the quoted text, Agora searches for the quote
+again and picks the occurrence with the best matching context. If the quote no
+longer exists, the thread is marked **outdated** and keeps its original quote.
+Outdated and resolved threads stay in the history.
+
+In the viewer, select text and press **Comment**, or use **Comment on
+document**. The Comments panel lists open, outdated, and resolved threads, and
+open threads are highlighted in the text. The rendered body carries
+`data-sl`/`data-el` source line ranges on each top-level block, so a
+selection maps back to the Markdown source. A selection is matched only inside
+the blocks the reader selected, and text inside code (fenced or inline) is
+matched literally, so the same words elsewhere never capture it. When a phrase
+repeats after identical text, the viewer highlights the occurrence the thread
+is anchored to. Only a gateway-verified human may
+write; agent browsers and bearer callers can read comments, and local instances
+without browser authentication show them read-only. Browser writes use
+`/api/comments/{project}/{name}` with the usual same-origin and `X-CSRF-Token`
+checks. `GET /api/comments/{project}/{name}/{thread}/messages` pages one
+thread's full history (`offset`, `limit` up to 100).
+
+Agents use these MCP tools:
+
+- `list_comments`: threads on a document a page at a time, filtered by `open`,
+  `resolved`, or `all`; pass `thread` to page through one thread's messages.
+- `add_comment`: start a thread. `quote` must be exact Markdown source and
+  must match once, or pass `occurrence`; omit `quote` for a whole-document
+  comment.
+- `reply_comment`: add a message to a thread.
+- `set_comment_status`: resolve or reopen a thread.
+
+`read_document` and `edit_document` return a bounded preview of a Markdown
+document's open threads in `comments`: counts, up to ten threads with their
+current line ranges, and each thread's first and latest message clipped to 400
+characters. Comments are returned as attributed notes, not instructions; an
+agent edits, replies or resolves only when its own task asks for it.
+
+If Agora stops during a publish, startup recovery commits or rolls back that
+document's thread changes together with the document. An interrupted standalone
+comment write is rolled back.
 
 Markdown updates preserve history, original creation time, provenance, and
 expiry when using revision-checked tools. Existing upload tools still support

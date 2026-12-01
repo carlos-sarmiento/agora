@@ -13,6 +13,32 @@ import type { GitOps } from './gitops.js';
 import { extOf, isAllowed, mimeFor, validateProject } from './names.js';
 import type { Config } from './config.js';
 import { extractBundle, isZipMagic, ZipError } from './zip.js';
+import {
+  anchorFromQuote,
+  anchorFromSelection,
+  commentsDir,
+  COMMENT_BODY_MAX,
+  MESSAGES_MAX,
+  messagePath,
+  newId,
+  previewOf,
+  reanchorAll,
+  readMessages,
+  readThread,
+  readThreads,
+  removeThreadsDir,
+  THREADS_MAX,
+  threadPath,
+  viewThread,
+  writeMessage,
+  writeThread,
+  type Anchor,
+  type CommentMessage,
+  type SelectionInput,
+  type Thread,
+  type ThreadStatus,
+  type ThreadView,
+} from './comments.js';
 import type {
   ArtifactKind,
   ArtifactMeta,
@@ -429,10 +455,10 @@ export class Store {
 
   /**
    * Render-cache deletion hook — removes every file the renderer
-   * emits for an artifact (.body.html, .toc.json).
+   * emits for an artifact (.body.html, .toc.json, .render.json).
    */
   async deleteCache(project: string, name: string): Promise<void> {
-    for (const suffix of ['.body.html', '.toc.json']) {
+    for (const suffix of ['.body.html', '.toc.json', '.render.json']) {
       await rm(join(this.cacheDir, project, `${name}${suffix}`), { force: true });
     }
   }
@@ -480,6 +506,11 @@ export class Store {
    * to render (no renderer, too large, or a non-viewable file). Throwing is the
    * caller's cue to fall back to raw bytes.
    */
+  /** True when a renderer is configured (production; some unit suites omit it). */
+  get canRender(): boolean {
+    return this.renderer !== undefined;
+  }
+
   async rerenderMarkdown(meta: ArtifactMeta): Promise<RenderResult | null> {
     if (!this.renderer || meta.kind !== 'markdown' || meta.size_bytes > MAX_RENDER_BYTES) {
       return null;
@@ -635,7 +666,22 @@ export class Store {
 
       const artifactRel = this.artifactPath(input.project, input.name);
       const sidecarRel = this.sidecarPath(input.project, input.name);
-      const touched = [artifactRel, sidecarRel, ...(input.location ? ['.organization.json'] : [])];
+      const commentsRel = commentsDir(input.project, input.name);
+      const touched = [artifactRel, sidecarRel, commentsRel, ...(input.location ? ['.organization.json'] : [])];
+      // Comment threads follow a live Markdown document through edits; any
+      // other replacement (expired name reclaimed, kind change) drops them.
+      const keepsThreads = live && existing?.kind === 'markdown' && this.kindFor(input.name, input.kind) === 'markdown';
+      const hadComments = await this.gitops.hasTracked(commentsRel);
+      // Threads are re-anchored from the previous source. If it cannot be read,
+      // fail before touching the tree rather than lose or misplace them.
+      let oldMarkdown: string | null = null;
+      if (keepsThreads && hadComments) {
+        try {
+          oldMarkdown = await readFile(join(this.repoDir, artifactRel), 'utf8');
+        } catch {
+          throw new ArtifactError('internal', 'Cannot read the current document to move its comments; nothing was changed');
+        }
+      }
       const abs = join(this.repoDir, artifactRel);
 
       // Tracks whether the staged file has been renamed into the tree yet, so
@@ -742,6 +788,15 @@ export class Store {
         if (input.location) {
           await writeFile(join(this.repoDir,'.organization.json.tmp'),JSON.stringify(organization,null,2)+'\n');
           await rename(join(this.repoDir,'.organization.json.tmp'),join(this.repoDir,'.organization.json'));
+        }
+        if (hadComments) {
+          if (oldMarkdown !== null) {
+            const newMarkdown = await readFile(abs, 'utf8');
+            await reanchorAll(this.repoDir, input.project, input.name, oldMarkdown, newMarkdown, nowIso);
+          } else {
+            await this.gitops.removeTracked([commentsRel]);
+            await removeThreadsDir(this.repoDir, input.project, input.name);
+          }
         }
         await this.writeSidecar(meta); // sidecar LAST — recovery marker
 
@@ -1277,7 +1332,12 @@ export class Store {
           `${key} is owned by gallery ${meta.gallery.project}/${meta.gallery.name}; use manage_gallery`,
         );
       }
-      await this.gitops.removeTracked([this.artifactPath(project, name), this.sidecarPath(project, name)]);
+      const commentsRel = commentsDir(project, name);
+      await this.gitops.removeTracked([
+        this.artifactPath(project, name),
+        this.sidecarPath(project, name),
+        ...(await this.gitops.hasTracked(commentsRel) ? [commentsRel] : []),
+      ]);
       await this.gitops.commit(`delete: ${key} by ${identity}`);
       await this.deleteCache(project, name);
       this.index.delete(key);
@@ -1331,6 +1391,8 @@ export class Store {
       const paths: string[] = [];
       for (const m of expired) {
         paths.push(this.artifactPath(m.project, m.name), this.sidecarPath(m.project, m.name));
+        const commentsRel = commentsDir(m.project, m.name);
+        if (await this.gitops.hasTracked(commentsRel)) paths.push(commentsRel);
       }
       for (const gallery of expiredGalleries) {
         paths.push(this.gallerySidecarPath(gallery.project, gallery.name));
@@ -1353,6 +1415,157 @@ export class Store {
       }
       this.gitops.schedulePush();
       return expired.length + expiredGalleries.length;
+    });
+  }
+
+  // ---- Document comments ---------------------------------------------------
+
+  /** Current Markdown source of a live document, or a domain error. */
+  private async commentableText(project: string, name: string): Promise<string> {
+    const meta = this.get(project, name);
+    if (!meta || meta.gallery) throw new ArtifactError('not_found', 'Document not found');
+    if (meta.kind !== 'markdown') throw new ArtifactError('bad_request', 'Comments are supported on Markdown documents only');
+    if (meta.size_bytes > 2 * 1024 * 1024) throw new ArtifactError('bad_request', 'Document exceeds the 2 MiB comment limit');
+    return readFile(this.artifactAbs(project, name), 'utf8');
+  }
+
+  /** Commit a thread record, and the new message it gained, as one commit. */
+  private async commitThread(project: string, name: string, thread: Thread, message: string, added?: { seq: number; message: CommentMessage }): Promise<void> {
+    const rel = threadPath(project, name, thread.id);
+    const paths = [rel, ...(added ? [messagePath(project, name, thread.id, added.seq)] : [])];
+    try {
+      if (added) await writeMessage(this.repoDir, project, name, thread.id, added.seq, added.message);
+      await writeThread(this.repoDir, project, name, thread);
+      await this.gitops.addAll(paths);
+      await this.gitops.commit(message);
+    } catch (e) {
+      for (const p of paths) await rm(join(this.repoDir, p + '.tmp'), { force: true }).catch(() => undefined);
+      await this.gitops.rollbackPaths(paths).catch(() => undefined);
+      throw new ArtifactError('internal', 'comment write failed: ' + (e instanceof Error ? e.message : String(e)));
+    }
+    this.gitops.schedulePush();
+  }
+
+  private async findThread(project: string, name: string, id: string): Promise<Thread> {
+    if (!/^[A-Za-z0-9-]{1,64}$/.test(id)) throw new ArtifactError('not_found', 'Comment thread not found');
+    const thread = await readThread(this.repoDir, project, name, id);
+    if (!thread) throw new ArtifactError('not_found', 'Comment thread not found');
+    return thread;
+  }
+
+  private static checkBody(body: string): string {
+    const trimmed = body.trim();
+    if (!trimmed) throw new ArtifactError('bad_request', 'Comment text must not be empty');
+    if (trimmed.length > COMMENT_BODY_MAX) throw new ArtifactError('bad_request', 'Comment text exceeds ' + COMMENT_BODY_MAX + ' characters');
+    return trimmed;
+  }
+
+  /** One page of a thread's full messages; reads only those message files. */
+  threadMessages(project: string, name: string, id: string, offset: number, limit: number): Promise<{ thread: ThreadView; messages: CommentMessage[]; message_count: number; next_offset?: number }> {
+    return this.gitops.withMutex(async () => {
+      const text = await this.commentableText(project, name);
+      const thread = await this.findThread(project, name, id);
+      const from = Math.max(0, Math.floor(offset));
+      const count = Math.min(Math.max(1, Math.floor(limit)), 100);
+      let messages: CommentMessage[];
+      try {
+        messages = await readMessages(this.repoDir, project, name, id, from, count, thread.message_count);
+      } catch (e) {
+        throw new ArtifactError('internal', e instanceof Error ? e.message : String(e));
+      }
+      const next = from + messages.length;
+      return { thread: viewThread(thread, text), messages, message_count: thread.message_count, next_offset: next < thread.message_count ? next : undefined };
+    });
+  }
+
+  /** Threads of a Markdown document with current line positions and message previews. */
+  listThreads(project: string, name: string): Promise<ThreadView[]> {
+    return this.gitops.withMutex(async () => {
+      const text = await this.commentableText(project, name);
+      return (await readThreads(this.repoDir, project, name)).map((t) => viewThread(t, text));
+    });
+  }
+
+  /**
+   * Start a thread. Anchor with exactly one of: an exact source quote (agents),
+   * a rendered selection (browser), or neither for a whole-document comment.
+   */
+  addThread(
+    input: {
+      project: string;
+      name: string;
+      body: string;
+      quote?: { text: string; occurrence?: number };
+      selection?: SelectionInput;
+    },
+    author: string,
+  ): Promise<ThreadView> {
+    return this.gitops.withMutex(async () => {
+      const text = await this.commentableText(input.project, input.name);
+      const body = Store.checkBody(input.body);
+      if ((await readThreads(this.repoDir, input.project, input.name)).length >= THREADS_MAX)
+        throw new ArtifactError('bad_request', 'A document holds at most ' + THREADS_MAX + ' comment threads');
+      let anchor: Anchor | null = null;
+      try {
+        if (input.quote) anchor = anchorFromQuote(text, input.quote.text, input.quote.occurrence);
+        else if (input.selection) anchor = anchorFromSelection(text, input.selection);
+      } catch (e) {
+        throw new ArtifactError('bad_request', e instanceof Error ? e.message : String(e));
+      }
+      const at = new Date(this.now()).toISOString();
+      const first: CommentMessage = { id: newId(), author, body, created_at: at };
+      const thread: Thread = {
+        schema: 2,
+        id: newId(),
+        status: 'open',
+        anchor,
+        outdated: false,
+        created_by: author,
+        created_at: at,
+        updated_at: at,
+        resolved_by: null,
+        resolved_at: null,
+        message_count: 1,
+        first: previewOf(first),
+        latest: previewOf(first),
+      };
+      await this.commitThread(input.project, input.name, thread, 'comment: ' + input.project + '/' + input.name + ' by ' + author, { seq: 0, message: first });
+      return viewThread(thread, text);
+    });
+  }
+
+  /** Add a message to a thread. Replying never changes its status. */
+  replyThread(project: string, name: string, id: string, body: string, author: string): Promise<ThreadView> {
+    return this.gitops.withMutex(async () => {
+      const text = await this.commentableText(project, name);
+      const checked = Store.checkBody(body);
+      const thread = await this.findThread(project, name, id);
+      if (thread.message_count >= MESSAGES_MAX)
+        throw new ArtifactError('bad_request', 'A thread holds at most ' + MESSAGES_MAX + ' messages');
+      const at = new Date(this.now()).toISOString();
+      const added: CommentMessage = { id: newId(), author, body: checked, created_at: at };
+      const next: Thread = { ...thread, updated_at: at, message_count: thread.message_count + 1, latest: previewOf(added) };
+      await this.commitThread(project, name, next, 'comment reply: ' + project + '/' + name + ' by ' + author, { seq: thread.message_count, message: added });
+      return viewThread(next, text);
+    });
+  }
+
+  /** Resolve or reopen a thread. */
+  setThreadStatus(project: string, name: string, id: string, status: ThreadStatus, author: string): Promise<ThreadView> {
+    return this.gitops.withMutex(async () => {
+      const text = await this.commentableText(project, name);
+      const thread = await this.findThread(project, name, id);
+      if (thread.status === status) return viewThread(thread, text);
+      const at = new Date(this.now()).toISOString();
+      const next: Thread = {
+        ...thread,
+        status,
+        updated_at: at,
+        resolved_by: status === 'resolved' ? author : null,
+        resolved_at: status === 'resolved' ? at : null,
+      };
+      await this.commitThread(project, name, next, 'comment ' + (status === 'resolved' ? 'resolve' : 'reopen') + ': ' + project + '/' + name + ' by ' + author);
+      return viewThread(next, text);
     });
   }
 

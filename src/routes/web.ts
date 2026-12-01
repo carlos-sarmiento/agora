@@ -21,7 +21,7 @@ import type { Staging } from '../staging.js';
 import type { Sweeper } from '../sweeper.js';
 import { extOf, mimeFor, normalizeName } from '../names.js';
 import type { ArtifactMeta } from '../types.js';
-import { readBodyCache, readTocCache } from '../render.js';
+import { markdownCacheCurrent, readBodyCache, readTocCache } from '../render.js';
 import { dashboardPage } from '../templates/dashboard.js';
 import { notFoundPage } from '../templates/notfound.js';
 import { markdownPage } from '../templates/markdown.js';
@@ -446,6 +446,13 @@ async function renderMarkdownPage(
 ): Promise<Response> {
   const { project, name } = meta;
   let bodyHtml = await readBodyCache(store.cacheRoot, project, name);
+  // A cache from an older renderer format (for example without the source
+  // line ranges comments need) is rebuilt once when a renderer is available;
+  // the rebuild stamps it current. Without a renderer it is served as is.
+  if (bodyHtml !== null && store.canRender && !(await markdownCacheCurrent(store.cacheRoot, project, name))) {
+    const fresh = await store.rerenderMarkdown(meta).catch(() => null);
+    if (fresh) bodyHtml = fresh.bodyHtml;
+  }
   let toc = bodyHtml ? await readTocCache(store.cacheRoot, project, name) : null;
 
   if (bodyHtml === null) {
@@ -483,6 +490,9 @@ async function renderMarkdownPage(
     now,
     contentExpirationEnabled: store.contentExpirationEnabled,
     projectsHtml,
+    // Only a gateway-verified human gets write controls; agent browsers and
+    // unauthenticated local instances see comments read-only.
+    commentsWritable: c.get('human') === true,
   }));
 }
 

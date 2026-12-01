@@ -8,6 +8,9 @@ import type { ArtifactMeta } from '../types.js';
 import type { TocEntry } from '../render.js';
 import { esc, layout, metaBadges } from './layout.js';
 
+/** Cache-busting version for comments.js. */
+const COMMENTS_ASSET_VERSION = '2026-12-01-3';
+
 // the mermaid ESM module is imported from the CDN ONLY on pages that
 // contain a mermaid block (gate (b) asserts the CDN URL is present here and
 // ABSENT on plain docs). The module imports mermaid, renders every `.mermaid`
@@ -69,6 +72,8 @@ export interface MarkdownPageOptions {
   toc: TocEntry[] | null;
   now: number;
   contentExpirationEnabled: boolean;
+  /** True for a gateway-verified human who may write comments. */
+  commentsWritable?: boolean;
 }
 
 /**
@@ -86,12 +91,15 @@ export function markdownPage(opts: MarkdownPageOptions): string {
     toc,
     now,
     contentExpirationEnabled,
+    commentsWritable = false,
   } = opts;
+  const docPath = encodeURIComponent(meta.project) + '/' + encodeURIComponent(meta.name);
   const headerRight =
     metaBadges(meta, now, contentExpirationEnabled) +
     `<div class="btns">` +
     `<select data-reading-width aria-label="Reading width"><option value="narrow">Width: Normal</option><option value="wide">Width: 1.5×</option><option value="double">Width: 2×</option><option value="extra-wide">Width: 2.5×</option><option value="full">Width: Full</option></select>` +
     `<button type="button" data-table-wrap aria-pressed="true" title="Toggle wrapping for all tables">Table Wrapping: On</button>` +
+    `<button type="button" class="comments-toggle" data-comments-toggle aria-expanded="false" aria-controls="comments-panel">Comments <span class="comments-count" data-comments-count>0</span></button>` +
     `<button type="button" data-toggle-raw>Raw</button>` +
     `<button type="button" data-copy-md>Copy MD</button>` +
     `<button type="button" data-copy-html>Copy HTML</button>` +
@@ -105,13 +113,22 @@ export function markdownPage(opts: MarkdownPageOptions): string {
 ${bodyHtml}
 </article>
 <pre class="raw-view" data-raw-view hidden></pre>
-<template data-raw-src>${esc(rawSource)}</template>`;
+<template data-raw-src>${esc(rawSource)}</template>
+<aside id="comments-panel" class="comments-panel" data-comments data-comment-ui
+  data-comments-doc="${esc(docPath)}" data-comments-write="${commentsWritable ? 'true' : 'false'}"
+  aria-label="Comments" hidden>
+<div class="comments-head"><h2 class="comments-title">Comments</h2>
+<button type="button" data-comment-document hidden>Comment on document</button>
+<button type="button" class="comments-close" data-comments-close aria-label="Close comments">×</button></div>
+<p class="comments-error" data-comments-error role="alert" hidden></p>
+<div class="comments-list" data-comments-list></div>
+</aside>`;
 
   return layout({
     title: meta.display_path ?? `${meta.project}/${meta.name}`,
     headerTitle: esc(meta.display_path ?? `${meta.project}/${meta.name}`),
     headerRight,
-    headExtra: bodyHasMermaid(bodyHtml) ? MERMAID_HEAD : undefined,
+    headExtra: (bodyHasMermaid(bodyHtml) ? MERMAID_HEAD : '') + `<script src="/assets/comments.js?v=${COMMENTS_ASSET_VERSION}" defer></script>`,
     markdownColumn: true,
     body,
   });

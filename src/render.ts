@@ -154,6 +154,69 @@ function installMermaidFenceInterceptor(md: MarkdownIt): void {
   };
 }
 
+/**
+ * Source line ranges for comments. Each top-level block element carries
+ * data-sl/data-el (1-based, inclusive) so the viewer can map a selection to
+ * the Markdown lines it came from. Fences and rewritten callouts bypass the
+ * attribute renderer, so their open tags are patched in the renderer rules.
+ */
+
+/**
+ * Version of the Markdown render cache format, owned by the renderer and
+ * stored beside the body (never inferred from its HTML, which is document
+ * text). Bump it whenever rendered output changes shape so old caches are
+ * rebuilt on their next view. 2: top-level blocks carry data-sl/data-el.
+ */
+export const MARKDOWN_CACHE_VERSION = 2;
+
+// Block structure only: the same block rules as the renderer (footnotes move
+// their definitions out of the body; callouts keep their blockquote's map),
+// without highlighting, so it is cheap and needs no async setup.
+const blockParser = new MarkdownIt({ html: false, linkify: true, typographer: true }).use(footnote);
+
+/**
+ * 0-based [startLine, endLine) of every top-level rendered block: exactly the
+ * ranges the viewer receives as data-sl/data-el (1-based, inclusive).
+ */
+export function topBlockRanges(source: string): Array<[number, number]> {
+  const out: Array<[number, number]> = [];
+  for (const token of blockParser.parse(source, {})) {
+    if (token.level !== 0 || !token.map || token.nesting === -1) continue;
+    out.push([token.map[0], token.map[1]]);
+  }
+  return out;
+}
+
+function sourceLinesPlugin(md: MarkdownIt): void {
+  md.core.ruler.push('agora_source_lines', (state) => {
+    for (const token of state.tokens) {
+      if (token.level !== 0 || !token.map || token.nesting === -1) continue;
+      token.attrSet('data-sl', String(token.map[0] + 1));
+      token.attrSet('data-el', String(token.map[1]));
+    }
+    return true;
+  });
+  const lines = (token: { attrGet(name: string): string | null }) => {
+    const sl = token.attrGet('data-sl');
+    const el = token.attrGet('data-el');
+    return sl && el ? ' data-sl="' + sl + '" data-el="' + el + '"' : '';
+  };
+  const fence = md.renderer.rules.fence!;
+  md.renderer.rules.fence = (tokens, idx, options, env, self) => {
+    const html = fence(tokens, idx, options, env, self);
+    const attrs = lines(tokens[idx]!);
+    // Append to the open tag so <pre class="..."> keeps its leading class.
+    return attrs ? html.replace(/^(<pre\b[^>]*)>/, '$1' + attrs + '>') : html;
+  };
+  const htmlBlock = md.renderer.rules.html_block;
+  md.renderer.rules.html_block = (tokens, idx, options, env, self) => {
+    const token = tokens[idx]!;
+    const html = htmlBlock ? htmlBlock(tokens, idx, options, env, self) : token.content;
+    const attrs = lines(token);
+    return attrs ? html.replace(/^(<div class="callout\b[^"]*")>/, '$1' + attrs + '>') : html;
+  };
+}
+
 export interface Renderer {
   renderMarkdown(source: string): RenderResult;
   renderCode(source: string, name: string): string;
@@ -190,6 +253,7 @@ export async function createRenderer(): Promise<Renderer> {
   md.use(tasklist, { disabled: false });
   md.use(calloutPlugin);
   installMermaidFenceInterceptor(md); // LAST
+  sourceLinesPlugin(md); // wraps the final fence renderer
 
   function renderMarkdown(source: string): RenderResult {
     const env: Record<string, unknown> = {};
@@ -267,6 +331,10 @@ function tocCachePath(cacheDir: string, project: string, name: string): string {
   return join(cacheDir, project, `${name}.toc.json`);
 }
 
+function versionCachePath(cacheDir: string, project: string, name: string): string {
+  return join(cacheDir, project, `${name}.render.json`);
+}
+
 /**
  * Write the render cache for a markdown artifact. Writes
  * `.body.html` always and `.toc.json` when a TOC applies; removes a stale
@@ -287,6 +355,18 @@ export async function writeRenderCache(
   } else {
     await rm(tocPath, { force: true });
   }
+  // Written last: a body without its stamp counts as stale and is rebuilt.
+  await writeFile(versionCachePath(cacheDir, project, name), JSON.stringify({ version: MARKDOWN_CACHE_VERSION }));
+}
+
+/** True when the cached Markdown body was written by the current renderer format. */
+export async function markdownCacheCurrent(cacheDir: string, project: string, name: string): Promise<boolean> {
+  try {
+    const stamp = JSON.parse(await readFile(versionCachePath(cacheDir, project, name), 'utf8')) as { version?: unknown };
+    return stamp.version === MARKDOWN_CACHE_VERSION;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -302,6 +382,7 @@ export async function writeCodeCache(
   const bodyPath = bodyCachePath(cacheDir, project, name);
   await mkdir(dirname(bodyPath), { recursive: true });
   await writeFile(bodyPath, bodyHtml);
+  await rm(versionCachePath(cacheDir, project, name), { force: true });
 }
 
 /**

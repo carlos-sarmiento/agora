@@ -126,6 +126,12 @@ export class GitOps {
     await this.git.raw(['add', '-A', '--', ...existing]);
   }
 
+  /** True when HEAD's index tracks at least one file under the path. */
+  async hasTracked(path: string): Promise<boolean> {
+    const out = await this.git.raw(['ls-files', '--', path]);
+    return out.trim().length > 0;
+  }
+
   /** `git rm -r -q --` the given repo-relative paths. */
   async removeTracked(paths: string[]): Promise<void> {
     if (paths.length === 0) return;
@@ -246,6 +252,21 @@ export class GitOps {
         return owner === null || dirtyGalleryKeys.has(owner);
       };
 
+      // A thread rewritten by an interrupted publish must parse before the
+      // publish may commit forward; otherwise the whole transaction rolls back.
+      const invalidThreadOwners = new Set<string>();
+      for (const f of dirty) {
+        if (!f.path.startsWith('.comments/') || !f.path.endsWith('.json')) continue;
+        const abs = join(this.repoDir, f.path);
+        if (!existsSync(abs)) continue;
+        try {
+          JSON.parse(await readFile(abs, 'utf8'));
+        } catch {
+          invalidThreadOwners.add(artifactOfFile(f.path.slice('.comments/'.length)));
+        }
+      }
+      const commitForward = (artifact: string) => shouldCommitArtifact(artifact) && !invalidThreadOwners.has(artifact);
+
       const toStage: string[] = [];
       const toRollback: string[] = [];
       const stageIfNeeded = (file: (typeof dirty)[number]): void => {
@@ -255,18 +276,27 @@ export class GitOps {
         if (file.working_dir !== ' ') toStage.push(file.path);
       };
       for (const f of dirty) {
-        if (f.path === '.organization.json' && dirtyArtifactSidecars.some(sc=>shouldCommitArtifact(artifactOfSidecar(sc.path)))) {
+        // Placement commits only with a document that itself commits forward.
+        if (f.path === '.organization.json' && dirtyArtifactSidecars.some(sc=>commitForward(artifactOfSidecar(sc.path)))) {
           try {
             organizationSchema.parse(JSON.parse(await readFile(join(this.repoDir,f.path),'utf8')));
             stageIfNeeded(f);
           } catch { toRollback.push(f.path); }
+        } else if (f.path.startsWith('.comments/')) {
+          // Threads follow their document's transaction: a publish rewrites
+          // or deletes them before its sidecar marker, so they commit forward
+          // exactly when the owning artifact does. A standalone comment write
+          // leaves the sidecar clean, so it rolls back. Temp files never stay.
+          const owner = artifactOfFile(f.path.slice('.comments/'.length));
+          if (!f.path.endsWith('.tmp') && commitForward(owner)) stageIfNeeded(f);
+          else toRollback.push(f.path);
         } else if (isGallerySidecar(f.path)) {
           if (validDirtyGallerySidecars.has(f.path)) stageIfNeeded(f);
           else toRollback.push(f.path);
         } else if (isArtifactSidecar(f.path)) {
-          if (shouldCommitArtifact(artifactOfSidecar(f.path))) stageIfNeeded(f);
+          if (commitForward(artifactOfSidecar(f.path))) stageIfNeeded(f);
           else toRollback.push(f.path);
-        } else if (shouldCommitArtifact(artifactOfFile(f.path))) {
+        } else if (commitForward(artifactOfFile(f.path))) {
           stageIfNeeded(f);
         } else {
           toRollback.push(f.path);

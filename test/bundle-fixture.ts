@@ -309,6 +309,7 @@ document.fonts.load('16px Fixture').then(f=>{document.getElementById('font').tex
     publishFile,
     snapshot,
     repoDir,
+    store,
     async close() {
       await new Promise<void>((r) => proxy.close(() => r()));
       await new Promise<void>((r) => server.close(() => r()));

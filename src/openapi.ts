@@ -460,6 +460,377 @@ export const openApiDocument = {
         }
       }
     },
+    "/api/comments/{project}/{name}": {
+      "get": {
+        "operationId": "getApiComments",
+        "summary": "List comment threads on a Markdown document",
+        "description": "Every thread with status, outdated flag, quoted source, current lines, message_count and its first and latest message clipped to 400 characters. Full history is paged per thread. can_write is true only for a gateway-verified human.",
+        "security": [
+          {
+            "browserSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Threads.",
+            "content": {
+              "application/json": {}
+            }
+          },
+          "401": {
+            "description": "Unauthorized.",
+            "content": {
+              "application/json": {}
+            }
+          },
+          "403": {
+            "description": "Not in an allowed group.",
+            "content": {
+              "application/json": {}
+            }
+          },
+          "404": {
+            "description": "No such Markdown document.",
+            "content": {
+              "application/json": {}
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "postApiComments",
+        "summary": "Start a comment thread",
+        "description": "Body: {body, selection?: {quote, before?, before_offset?, start_line?, end_line?}}. before is a short tail of rendered text preceding the selection in its blocks and before_offset its letters-and-digits position there; the rendered selection is mapped to exact Markdown source. Omit selection to comment on the whole document.",
+        "security": [
+          {
+            "browserSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "description": "Token from GET /api/csrf for this human session.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {}
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created thread.",
+            "content": {
+              "application/json": {}
+            }
+          },
+          "400": {
+            "description": "Invalid comment, or the selected text could not be placed.",
+            "content": {
+              "application/json": {}
+            }
+          },
+          "401": {
+            "description": "Unauthorized.",
+            "content": {
+              "application/json": {}
+            }
+          },
+          "403": {
+            "description": "Not a gateway-verified human (agent browsers and bearer callers are read-only), not same-origin, or csrf_token_invalid.",
+            "content": {
+              "application/json": {}
+            }
+          },
+          "404": {
+            "description": "No such Markdown document or thread.",
+            "content": {
+              "application/json": {}
+            }
+          }
+        }
+      }
+    },
+    "/api/comments/{project}/{name}/{thread}/messages": {
+      "get": {
+        "operationId": "getApiCommentMessages",
+        "summary": "Read one page of a comment thread's messages",
+        "security": [
+          {
+            "browserSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "thread",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Messages in order with message_count and next_offset (null on the last page)."
+          },
+          "400": {
+            "description": "Invalid offset or limit."
+          },
+          "401": {
+            "description": "No browser session."
+          },
+          "404": {
+            "description": "Unknown document or thread."
+          }
+        }
+      }
+    },
+    "/api/comments/{project}/{name}/{thread}/replies": {
+      "post": {
+        "operationId": "postApiCommentReply",
+        "summary": "Reply to a comment thread",
+        "security": [
+          {
+            "browserSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "thread",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "description": "Token from GET /api/csrf for this human session.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {}
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Updated thread.",
+            "content": {
+              "application/json": {}
+            }
+          },
+          "400": {
+            "description": "Invalid comment, or the selected text could not be placed.",
+            "content": {
+              "application/json": {}
+            }
+          },
+          "401": {
+            "description": "Unauthorized.",
+            "content": {
+              "application/json": {}
+            }
+          },
+          "403": {
+            "description": "Not a gateway-verified human (agent browsers and bearer callers are read-only), not same-origin, or csrf_token_invalid.",
+            "content": {
+              "application/json": {}
+            }
+          },
+          "404": {
+            "description": "No such Markdown document or thread.",
+            "content": {
+              "application/json": {}
+            }
+          }
+        }
+      }
+    },
+    "/api/comments/{project}/{name}/{thread}/status": {
+      "post": {
+        "operationId": "postApiCommentStatus",
+        "summary": "Resolve or reopen a comment thread",
+        "security": [
+          {
+            "browserSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "thread",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "description": "Token from GET /api/csrf for this human session.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {}
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated thread.",
+            "content": {
+              "application/json": {}
+            }
+          },
+          "400": {
+            "description": "Invalid comment, or the selected text could not be placed.",
+            "content": {
+              "application/json": {}
+            }
+          },
+          "401": {
+            "description": "Unauthorized.",
+            "content": {
+              "application/json": {}
+            }
+          },
+          "403": {
+            "description": "Not a gateway-verified human (agent browsers and bearer callers are read-only), not same-origin, or csrf_token_invalid.",
+            "content": {
+              "application/json": {}
+            }
+          },
+          "404": {
+            "description": "No such Markdown document or thread.",
+            "content": {
+              "application/json": {}
+            }
+          }
+        }
+      }
+    },
     "/api/organization": {
       "post": {
         "operationId": "postApiOrganization",

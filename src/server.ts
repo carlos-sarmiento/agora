@@ -3,6 +3,7 @@ import type { VerifiedAccess } from '@oripoto/nebartva-file-transfers';
 import type { AgoraTransfers } from './file-transfers.js';
 import { Knowledge } from './knowledge.js';
 import { registerKnowledgeRoutes } from './routes/knowledge.js';
+import { registerCommentRoutes } from './routes/comments.js';
 // Hono app assembly + bearerAuth middleware. Mounts /mcp and /upload
 // (both bearer-guarded), the P4 web viewer/dashboard routes (routes/web.ts,
 // §5.10), and the P5 special routes + /healthz, which live in web.ts.
@@ -262,6 +263,7 @@ export function buildApp(deps: ServerDeps): BuiltApp {
   // Web viewer + dashboard, /healthz, and the special routes
   // (/favicon.ico, /robots.txt, bare /{project}) — all live in routes/web.ts.
   registerKnowledgeRoutes(app, knowledge);
+  registerCommentRoutes(app, knowledge, !!config.browser);
   registerWebRoutes(app, { store, gitops, staging, sweeper, repoDir, now, knowledge, get sitesOrigin() { return config.sites_public_origin; }, protectedBrowser: !!config.browser });
 
   // Fallback 404 = the page (unknown route, no name segment, etc.).
