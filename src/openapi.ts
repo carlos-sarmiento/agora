@@ -138,6 +138,17 @@ export const openApiDocument = {
             "nebartvaAttestation": []
           }
         ],
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": false,
+            "description": "Optional. Native MCP clients send no Origin at all, and such a request goes straight to authentication. When the header is present it must be a single header whose value equals Agora's public origin (the public_origin config: scheme and host) byte-for-byte; it is checked before credentials. The check is exact, with no trimming or normalisation, so a repeated Origin header, a trailing slash, null, an empty value or any other value is refused. Agora performs no Host check on this endpoint: the credential - the bearer token or the Nebartva attestation - is what Agora authenticates here. Being reachable only through the reverse proxy, so that the socket peer is the proxy, is a deployment responsibility outside Agora and by itself authorises nothing. One hostname is excluded, because it is a different application: the static-site hostname (sites_public_origin) serves only published static sites and single HTML files, and answers 404 for /mcp even with a valid credential.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -146,7 +157,7 @@ export const openApiDocument = {
         },
         "responses": {
           "200": {
-            "description": "JSON-RPC response.",
+            "description": "JSON-RPC response. On the library hostname POST /mcp is answered directly, with no redirect at all; the static-site hostname answers 404.",
             "content": {
               "application/json": {}
             }
@@ -159,6 +170,12 @@ export const openApiDocument = {
           },
           "401": {
             "description": "Unauthorized.",
+            "content": {
+              "application/json": {}
+            }
+          },
+          "403": {
+            "description": "Forbidden origin: an Origin header was sent and it is not exactly the public origin. JSON-RPC error \"Forbidden origin.\".",
             "content": {
               "application/json": {}
             }

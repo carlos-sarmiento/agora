@@ -288,6 +288,33 @@ it.each([
     expect(authority).not.toHaveBeenCalled();
   } finally { server.close(); }
 });
+// The MCP checks no Host, so a signed call over an alias Host must be answered
+// by the protected handler on the FIRST hop: any redirect would force the
+// client to sign a second Nebartva attestation for the new URL.
+it('serves a signed MCP call over an alias Host directly, with no redirect', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ...allow, principal: principal('helper') }))));
+  const app = new Hono<AppEnv>();
+  app.post('/mcp', makeBearerAuth(config), (c) => c.json({ actor: c.get('identity') }));
+  const server = await new Promise<{ close: () => void; port: number }>((resolve) => {
+    const listener = serve({ fetch: app.fetch, port: 0, hostname: '127.0.0.1' }, (info) => resolve({ close: () => listener.close(), port: info.port }));
+  });
+  try {
+    const { request } = await import('node:http');
+    const first = await new Promise<{ status: number; location?: string | string[]; body: string }>((resolve, reject) => {
+      const req = request({ host: '127.0.0.1', port: server.port, method: 'POST', path: '/mcp',
+        headers: { host: 'other.example', 'nebartva-request': attestation('{}'), 'content-type': 'application/json' } }, (res) => {
+        const parts: Buffer[] = [];
+        res.on('data', (part) => parts.push(Buffer.from(part)));
+        res.on('end', () => resolve({ status: res.statusCode!, location: res.headers.location,
+          body: Buffer.concat(parts).toString('utf8') }));
+      });
+      req.on('error', reject); req.end('{}');
+    });
+    expect(first.status).toBe(200);
+    expect(JSON.parse(first.body)).toEqual({ actor: 'helper' });
+    expect(first.location).toBeUndefined();
+  } finally { server.close(); }
+});
 
 it('accepts 32 KiB request headers on the Node listener', async () => {
   const app = new Hono();

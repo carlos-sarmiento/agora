@@ -610,8 +610,12 @@ For every request without `Authorization`, Agora requires all of the
 following, and otherwise answers 401 `authentication_required`:
 
 - The actual TCP socket peer is in `trusted_proxy_ips`. Agora never trusts
-  `X-Forwarded-For` or `X-Real-Ip` for this decision.
-- Exactly one `Host` header naming `public_origin` or `sites_public_origin`.
+  `X-Forwarded-For` or `X-Real-Ip` for this decision. This socket peer is the
+  whole trust boundary: Agora is reachable only through the proxy, so the
+  `Host` header is **not** checked for identity. A request from the trusted
+  peer is admitted whatever `Host` it carries (aliases, internal names and
+  ports all work), and a request from any other peer is refused whatever
+  `Host` and `Remote-*` headers it forges.
 - Exactly one each of `Remote-Kind: human`, `Remote-Issuer` equal to `issuer`,
   a nonempty `Remote-User`, and a nonempty `Remote-Session`.
 - Exactly one well-formed `Remote-Groups`: comma-separated, untrimmed, each
@@ -635,8 +639,9 @@ An agent's isolated browser holding an approved Nebartva session
 `forward-auth-oidc` middleware as `Remote-Kind: agent`,
 `Remote-Issuer: nebartva`, the agent id as `Remote-User`, a session
 fingerprint and `Remote-Groups: admins`. Agora admits it with the same trusted
-peer, own-hostname, session and `allowed_groups` checks as a human (the
-subject must be a Nebartva agent id), and otherwise answers 401
+peer, session and `allowed_groups` checks as a human (the subject must be a
+Nebartva agent id, and the `Host` header is again not checked), and otherwise
+answers 401
 `authentication_required`. Such an agent may only read: `GET` and `HEAD`
 work like a human's, every other method gets 403 `agent_read_only`, and it
 never receives a CSRF token, edit controls or a human attribution. Agents
@@ -672,11 +677,23 @@ routes exact `/mcp`, `/upload`, `/.well-known/nebartva/validate`, and
 `/.well-known/nebartva/revocations` paths to application authentication, and
 leaves exact `/.well-known/openapi.json` public.
 Bearer artifact requests bypass interactive login but still require valid
-application credentials. With human protection enabled, `/healthz` returns
-only readiness status. Rich HTML artifacts cannot inherit the library's
-authenticated origin. Static sites and single-file HTML run on the separate
-content origin with its storage; on the library origin, HTML and SVG always use
-an opaque sandbox. Legacy website bundles return
+application credentials. `POST /mcp` checks no `Host` header: the credential,
+the bearer token or the Nebartva attestation, is what Agora authenticates
+there, and it keeps an `Origin` guard ahead of authentication — a request
+with no `Origin` (every native MCP client) proceeds normally, and otherwise
+there must be exactly one `Origin` header equal byte-for-byte to
+`public_origin`; a repeated header, a trailing slash, `null` or any other
+value is 403, with no trimming or normalisation. Reaching Agora only through
+the proxy, so that the socket peer is the proxy, stays the deployment's
+responsibility (the routing above) and authorises no MCP call by itself. The
+content hostname is the one `Host` `/mcp` does refuse: `sites_public_origin`
+serves only static sites and single-file HTML, and answers 404 for the
+library, APIs, MCP and uploads even to a valid credential. With human
+protection enabled,
+`/healthz` returns only readiness status. Rich HTML artifacts cannot inherit
+the library's authenticated origin. Static sites and single-file HTML run on
+the separate content origin with its storage; on the library origin, HTML and
+SVG always use an opaque sandbox. Legacy website bundles return
 migration errors.
 
 Production configuration remains in the deployment's configuration repository, with credentials in

@@ -80,6 +80,11 @@ async function main(): Promise<void> {
   await store.rebuildIndex(); // (3)
   await sweeper.runSweep(); // (4) one sweep at boot (expire batch + staging purge, D30)
 
+  // The socket peer is the whole trust boundary for gateway login
+  // (human-auth trusts Remote-* only from browser.trusted_proxy_ips), so this
+  // listener must never rewrite the client address from X-Forwarded-For or
+  // Forwarded: no trust-proxy / RealIP / ProxyFix handling here or in the
+  // image CMD, and no forwarded-header parsing anywhere in the app.
   serve({ fetch: app.fetch, port: config.port, serverOptions: NODE_SERVER_OPTIONS }, (info) => {
     // Install the recurring sweep timer once the server is up.
     sweeper.start();

@@ -105,8 +105,8 @@ const ConfigSchema = z
     kazi: KaziSchema.optional(),
     // The forward-auth gateway's verified human identity (browser profile for a
     // service without users). Omit for an unprotected local instance; browser
-    // mutations then stay disabled. The expected hosts are public_origin's and
-    // sites_public_origin's.
+    // mutations then stay disabled. Trust is the exact proxy socket peer in
+    // trusted_proxy_ips; the request Host is never an identity check.
     browser: BrowserSchema.optional(),
     embeddings: z.object({
       base_url: z.string().url().default('https://llm.example.com/v1'),

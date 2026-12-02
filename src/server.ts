@@ -33,13 +33,6 @@ import { CSRF_HEADER, CsrfTokens, type CsrfBinding } from './csrf.js';
 /** Issues session-bound CSRF tokens for human browser writes. */
 export const CSRF_PATH = '/api/csrf';
 
-/** Agora's own hostnames (`host[:port]`, lowercase), the only ones that carry a human identity. */
-function ownHosts(config: Config): string[] {
-  const hosts = [new URL(config.public_origin).host];
-  if (config.sites_public_origin) hosts.push(new URL(config.sites_public_origin).host);
-  return hosts;
-}
-
 export type AppEnv = { Bindings: HttpBindings; Variables: { identity: string; verified?: VerifiedAccess; human?: boolean; humanName?: string; csrfBinding?: CsrfBinding; rawArtifact?: boolean; staticOrigin?: boolean; nebartva?: Verified } };
 
 export interface ServerDeps {
@@ -167,12 +160,12 @@ export function buildApp(deps: ServerDeps): BuiltApp {
     } else {
     if (config.browser) {
       // Only the forward-auth gateway's verified identity headers, from the exact proxy
-      // socket peer and for Agora's own hostnames, identify a browser caller:
-      // an OIDC-authenticated human, or an agent's isolated browser holding an approved
-      // Nebartva domain grant.
+      // socket peer, identify a browser caller: an OIDC-authenticated human, or an
+      // agent's isolated browser holding an approved Nebartva domain grant.
+      // The Host header is not an identity check; the proxy peer is.
       const result = decodesToMachinePath(c.req.path)
         ? { ok: false, status: 401, error: 'authentication_required' } as const
-        : authenticateBrowser(config.browser, ownHosts(config), {
+        : authenticateBrowser(config.browser, {
           peer: c.env?.incoming?.socket.remoteAddress,
           rawHeaders: c.env?.incoming?.rawHeaders,
         });
@@ -251,7 +244,7 @@ export function buildApp(deps: ServerDeps): BuiltApp {
   registerMcpRoutes(app, bearerAuth, (identity, context) => buildMcpServer(identity, {
     ...mcpDeps, transfers: deps.transfers,
     ...(context ? { transferRequest: { context, verified: context.get('verified') } } : {}),
-  }, version));
+  }, version), () => config.public_origin);
   if (deps.transfers) {
     registerHono(app, deps.transfers.engine, {
       request: context => ({ context: context as import('hono').Context<AppEnv> }),

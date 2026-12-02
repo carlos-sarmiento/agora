@@ -3,7 +3,9 @@
 // forward-auth-oidc middleware verifies the OIDC session, strips
 // client copies of every Remote-* header and inserts its own. Those headers
 // mean something only when they arrive from the exact trusted proxy socket
-// peer, for one of Agora's own hostnames.
+// peer. The peer, never the Host header, is the trust boundary: Agora is
+// reachable only through the proxy, so a Host comparison adds failures
+// (aliases, internal names, ports) without adding trust.
 //
 // Agora has no user model: every admitted human may use the whole library.
 // Admission is therefore by configured OIDC group (`browser.allowed_groups`),
@@ -143,20 +145,16 @@ function auditEmail(rawHeaders: readonly string[]): string | undefined {
 }
 
 /**
- * Verifies a gateway-asserted human for one request. `hosts` are Agora's own
- * hostnames (`host[:port]`, lowercase) that may carry a human identity.
+ * Verifies a gateway-asserted human for one request. The only trust boundary
+ * is the exact proxy socket peer; the Host header is not checked.
  */
 export function authenticateHuman(
   config: BrowserConfig,
-  hosts: readonly string[],
   request: HumanRequest,
 ): HumanAuthResult {
   const raw = request.rawHeaders;
   const peer = socketPeer(request.peer);
   if (!raw || !peer || !config.trusted_proxy_ips.includes(peer)) return UNAUTHENTICATED;
-
-  const host = single(raw, 'host');
-  if (host === undefined || !hosts.includes(host.toLowerCase())) return UNAUTHENTICATED;
 
   const kind = single(raw, 'remote-kind');
   const issuer = single(raw, 'remote-issuer');
@@ -191,23 +189,21 @@ export type BrowserAuthResult =
 /**
  * Verifies a gateway-asserted browser caller: an OIDC-authenticated human, or an agent
  * whose isolated browser holds an approved Nebartva domain grant. Both need
- * the trusted proxy peer, one of Agora's own hosts, a session fingerprint and
- * a group from `allowed_groups`. The caller decides what an agent may do.
+ * the trusted proxy peer, a session fingerprint and a group from
+ * `allowed_groups`. The Host header is never checked: the proxy peer is the
+ * trust boundary. The caller decides what an agent may do.
  */
 export function authenticateBrowser(
   config: BrowserConfig,
-  hosts: readonly string[],
   request: HumanRequest,
 ): BrowserAuthResult {
   const raw = request.rawHeaders;
   if (!raw || single(raw, 'remote-kind') !== 'agent') {
-    const result = authenticateHuman(config, hosts, request);
+    const result = authenticateHuman(config, request);
     return result.ok ? { ok: true, identity: { kind: 'human', ...result.identity } } : result;
   }
   const peer = socketPeer(request.peer);
   if (!peer || !config.trusted_proxy_ips.includes(peer)) return UNAUTHENTICATED;
-  const host = single(raw, 'host');
-  if (host === undefined || !hosts.includes(host.toLowerCase())) return UNAUTHENTICATED;
   if (single(raw, 'remote-issuer') !== GRANT_ISSUER) return UNAUTHENTICATED;
   const agentId = single(raw, 'remote-user');
   const session = single(raw, 'remote-session');

@@ -201,9 +201,140 @@ describe('gateway human admission', () => {
     expect(JSON.parse(response.body)).toEqual({ error: 'authentication_required' });
   });
 
-  it('requires one of Agora\'s own hostnames', async () => {
+  it('admits a trusted-peer human over an alias Host', async () => {
+    // Agora sits only behind the proxy, so the socket peer is the trust
+    // boundary and Host is not an identity check: aliases, internal names and
+    // ports all reach the library.
+    expect((await send(port, '/home/note.txt', human(), 'other.test')).status).toBe(200);
+    expect((await send(port, '/home/note.txt', human(), 'agora.internal')).status).toBe(200);
+    expect((await send(port, '/library', human(), 'nowhere.example:9999')).status).toBe(200);
+    expect((await send(port, '/home/note.txt', human({ 'x-forwarded-host': 'other.test' }), 'other.test')).status).toBe(200);
+    // The Host Agora would have demanded before still works.
+    expect((await send(port, '/home/note.txt', human(), `127.0.0.1:${port}`)).status).toBe(200);
+  });
+
+  it('still refuses a foreign Host from an untrusted peer', async () => {
+    // Removing the Host comparison must not weaken the peer check: the same
+    // valid-looking identity from an untrusted socket is refused, whether it
+    // forges a foreign Host, Agora's own Host, or a forwarded-IP header.
+    config.browser!.trusted_proxy_ips = ['192.0.2.1'];
     expect((await send(port, '/home/note.txt', human(), 'other.test')).status).toBe(401);
-    expect((await send(port, '/home/note.txt', human({ 'x-forwarded-host': `127.0.0.1:${port}` }), 'other.test')).status).toBe(401);
+    expect((await send(port, '/home/note.txt', human(), `127.0.0.1:${port}`)).status).toBe(401);
+    const response = await send(port, '/home/note.txt',
+      human({ 'x-forwarded-for': '192.0.2.1', 'x-real-ip': '192.0.2.1' }), 'other.test');
+    expect(response.status).toBe(401);
+    expect(JSON.parse(response.body)).toEqual({ error: 'authentication_required' });
+  });
+  it('trusts the real socket peer and never a forwarded client address', async () => {
+    // The listener does no trust-proxy work, so a proxy-supplied client IP
+    // in X-Forwarded-For changes nothing: this request still arrives from the
+    // proxy itself and is admitted.
+    expect((await send(port, '/home/note.txt',
+      human({ 'x-forwarded-for': '203.0.113.9, 198.51.100.7' }))).status).toBe(200);
+    // A client cannot claim the proxy's own address from the other side: the
+    // socket peer still decides, and it is not trusted here.
+    config.browser!.trusted_proxy_ips = ['192.0.2.1'];
+    const spoofed = await send(port, '/home/note.txt', human({ 'x-forwarded-for': '192.0.2.1' }));
+    expect(spoofed.status).toBe(401);
+    expect(JSON.parse(spoofed.body)).toEqual({ error: 'authentication_required' });
+  });
+
+  it('accepts the MCP endpoint over an alias Host, but only its own Origin', async () => {
+    // The MCP has no Host allowlist: its credential is the bearer token (or a
+    // Nebartva attestation), never the Host header. A foreign Host must not
+    // turn a valid call into a rejection.
+    const call = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
+    const bearer = { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json',
+      accept: 'application/json, text/event-stream' };
+    const own = await send(port, '/mcp', bearer, `127.0.0.1:${port}`, 'POST', call);
+    expect(own.status).toBe(200);
+    const aliased = await send(port, '/mcp', bearer, 'other.example', 'POST', call);
+    expect(aliased.status).toBe(200);
+    expect(JSON.parse(aliased.body)).toHaveProperty('result.tools');
+    // Origin is the cross-site guard that Host used to be part of, and stays:
+    // a native client sends none, a browser must name Agora's own origin.
+    expect((await send(port, '/mcp', { ...bearer, origin: config.public_origin },
+      'other.example', 'POST', call)).status).toBe(200);
+    const crossSite = await send(port, '/mcp', { ...bearer, origin: 'https://evil.example' },
+      'other.example', 'POST', call);
+    expect(crossSite.status).toBe(403);
+    expect(JSON.parse(crossSite.body).error.message).toMatch(/origin/i);
+    // The Origin guard runs before authentication and never rescues a bad one.
+    expect((await send(port, '/mcp', { authorization: 'Bearer wrong-token-000000',
+      'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+      'other.example', 'POST', call)).status).toBe(401);
+    expect((await send(port, '/mcp', { origin: 'https://evil.example' },
+      'other.example', 'POST', call)).status).toBe(403);
+  });
+
+  it.each([
+    ['a repeated Origin', (own: string) => [own, own]],
+    ['a trailing slash', (own: string) => own + '/'],
+    ['the value null', () => 'null'],
+    ['an empty value', () => ''],
+    ['another scheme', (own: string) => own.replace(/^http:/, 'https:')],
+    ['a comma-joined pair', (own: string) => own + ', ' + own],
+  ])('refuses an MCP call carrying %s with 403', async (_label, shape) => {
+    // The Origin match is exact: one header, byte-for-byte the public origin,
+    // or no header at all. Nothing is trimmed, unquoted or normalised.
+    const origin = shape(config.public_origin);
+    const call = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
+    const headers: OutgoingHttpHeaders = {
+      authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+    };
+    // Written under the canonical casing, which reaches Node's header index
+    // signature, so a repeated Origin really is two headers on the wire.
+    headers.Origin = origin;
+    const response = await send(port, '/mcp', headers, 'other.example', 'POST', call);
+    expect(response.status).toBe(403);
+    expect(JSON.parse(response.body).error.message).toMatch(/origin/i);
+  });
+  it('serves the bare MCP path in one hop with no Host-derived redirect', async () => {
+    // No Mount-style prefix here: on the library hostname POST /mcp is
+    // answered directly whatever the Host carries (the content hostname is
+    // covered by its own test below), and a near-miss spelling 404s instead of
+    // answering 307 with an absolute Location built from an attacker-chosen Host.
+    const call = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
+    const bearer = { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json',
+      accept: 'application/json, text/event-stream' };
+    const direct = await send(port, '/mcp', bearer, 'other.example', 'POST', call);
+    expect(direct.status).toBe(200);
+    expect(direct.headers.location).toBeUndefined();
+    for (const path of ['/mcp/', '//mcp', '/mcp//', '/MCP']) {
+      const miss = await send(port, path, bearer, 'other.example', 'POST', call);
+      expect([path, miss.status]).toEqual([path, 404]);
+      expect([path, miss.headers.location]).toEqual([path, undefined]);
+    }
+  });
+  it('answers 404 for the MCP and the library on the content hostname', async () => {
+    // The content hostname (sites_public_origin) is a different application:
+    // it serves only published static sites and single-file HTML. That is the
+    // one Host excluded from the alias-Host acceptance above, and a credential
+    // that works everywhere else gets nothing there.
+    config.sites_public_origin = 'http://content.example.test';
+    const call = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
+    const bearer = { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json',
+      accept: 'application/json, text/event-stream' };
+    const mcp = await send(port, '/mcp', bearer, 'content.example.test', 'POST', call);
+    expect(mcp.status).toBe(404);
+    expect((await send(port, '/mcp', bearer, 'content.example.test')).status).toBe(404);
+    // The library and its APIs are absent there too, even for an admitted
+    // human whose peer and identity headers are otherwise valid.
+    expect((await send(port, '/library', human(), 'content.example.test')).status).toBe(404);
+    expect((await send(port, '/api/organization', human(), 'content.example.test', 'POST', '{}')).status).toBe(404);
+    // Sanity: the very same MCP call still succeeds on the library hostname.
+    expect((await send(port, '/mcp', bearer, `127.0.0.1:${port}`, 'POST', call)).status).toBe(200);
+  });
+
+  it('accepts a human browser write over an alias Host with a valid CSRF token', async () => {
+    // Origin (not Host) is what guards a cookie-authenticated write, so an
+    // alias Host must not break a legitimate write.
+    const token = await csrfToken();
+    const response = await send(port, '/api/organization', {
+      origin: config.public_origin, 'content-type': 'application/json', 'x-csrf-token': token, ...human(),
+    }, 'agora.alias.test', 'POST', JSON.stringify({ action: 'create_folder', project: 'home', folder: 'alias-host' }));
+    expect(response.status).toBe(200);
   });
 
   it('distrusts identity headers on paths that decode to a machine route', async () => {
@@ -288,10 +419,16 @@ describe('gateway human admission', () => {
       expect(JSON.parse(response.body)).toEqual({ error: 'group_not_allowed' });
     });
 
-    it('requires the trusted proxy peer and one of Agora\'s own hostnames', async () => {
-      expect((await send(port, '/home/note.txt', agent(), 'other.test')).status).toBe(401);
+    it('admits a granted agent over an alias Host, and refuses an untrusted peer', async () => {
+      // Host is not an identity check for an agent browser either.
+      expect((await send(port, '/home/note.txt', agent(), 'other.test')).status).toBe(200);
+      expect((await send(port, '/library', agent(), 'agora.internal')).status).toBe(200);
+      // The peer check still decides: the same headers from another socket are
+      // refused, with Agora's own Host or without it.
       config.browser!.trusted_proxy_ips = ['192.0.2.1'];
       expect((await send(port, '/home/note.txt', agent())).status).toBe(401);
+      expect((await send(port, '/home/note.txt', agent(), `127.0.0.1:${port}`)).status).toBe(401);
+      expect((await send(port, '/home/note.txt', agent(), 'other.test')).status).toBe(401);
     });
 
     it('distrusts agent headers on paths that decode to a machine route', async () => {
