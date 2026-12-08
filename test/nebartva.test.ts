@@ -177,6 +177,45 @@ it.each(['initialize','server/discover','tools/list','ping','notifications/initi
   expect((await app.request('/mcp',{method:'POST',headers:{'nebartva-request':attestation(call)},body:call})).status).toBe(403);
   expect(executed).toHaveBeenCalledTimes(1);
 });
+// nebartva-resource 1.4.0: MCP is for agents, so a Nebartva service identity
+// (agent_id `service.<service_id>`) on an MCP path is 403
+// service_identity_http_only — on discovery (request-authenticate) and on a
+// tool call (request-authorize) alike, before any grant check. The authority
+// still decides grants; the package knows which of Agora's paths are MCP.
+it('refuses a service identity on the MCP path on both decision paths', async () => {
+  const servicePrincipal = principal('service.scheduler');
+  const authority = vi.fn(async (url: string) => new Response(JSON.stringify(
+    url.endsWith('/request-authenticate')
+      ? { ...authenticated, agent_id: 'service.scheduler', principal: servicePrincipal }
+      : { ...allow, principal: servicePrincipal },
+  )));
+  vi.stubGlobal('fetch', authority);
+  // Hono's router is strict, so both default MCP paths are mounted; Agora
+  // itself serves POST /mcp, and /mcp/ is here to show the package's own
+  // default path list (not Agora's routing) decides what counts as MCP.
+  const app = new Hono<AppEnv>(); const executed = vi.fn();
+  const route = (path: string) => app.post(path, makeBearerAuth(config), (c) => { executed(); return c.json({ actor: c.get('identity') }); });
+  route('/mcp');
+  route('/mcp/');
+  for (const [method, path] of [['tools/list', '/mcp'], ['tools/call', '/mcp'], ['tools/list', '/mcp/']] as const) {
+    const body = JSON.stringify(method === 'tools/list'
+      ? { jsonrpc: '2.0', id: 1, method }
+      : { jsonrpc: '2.0', id: 2, method, params: { name: 'search', arguments: {} } });
+    const response = await app.request(path, { method: 'POST', headers: { 'nebartva-request': attestation(body) }, body });
+    expect(response.status, `${method} ${path}`).toBe(403);
+    expect(await response.json()).toEqual({ error: 'service_identity_http_only' });
+  }
+  expect(executed).not.toHaveBeenCalled();
+  // The rule is scoped to the MCP paths: the same identity on an ordinary
+  // API path is authorized normally, because a service identity does use
+  // Agora's HTTP API.
+  const apiApp = new Hono<AppEnv>();
+  apiApp.post('/api/thing', makeBearerAuth(config), c => c.json({ actor: c.get('identity') }));
+  const api = await apiApp.request('/api/thing', { method: 'POST', headers: { 'nebartva-request': attestation('{}', 'service.scheduler') }, body: '{}' });
+  expect(api.status).toBe(200);
+  expect(await api.json()).toEqual({ actor: 'service.scheduler' });
+});
+
 it.each([{authenticated:false},{authenticated:1},{expires_at:1},{retry:true},{agent_id:''},{version:'wrong'}])('rejects invalid discovery identity %j',async change=>{
   vi.stubGlobal('fetch',vi.fn(async()=>new Response(JSON.stringify({...authenticated,...change}))));
   const app=new Hono<AppEnv>();const executed=vi.fn();
