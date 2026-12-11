@@ -24,6 +24,27 @@ export interface GitOpsOptions {
   now?: () => number;
 }
 
+/** The only guarded GIT_* variables the keyed branch sets (simple-git 4 allowEnvironment). */
+const SSH_GIT_ENV = ['GIT_TERMINAL_PROMPT', 'GIT_SSH_COMMAND'] as const;
+
+/** Ambient variables git+ssh need to run and find the user's ssh config/agent. */
+const SSH_INHERITED_ENV = ['PATH', 'HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'TMPDIR', 'SSH_AUTH_SOCK'] as const;
+
+/**
+ * Explicit environment for the git/ssh child: an allowlist copied from
+ * process.env plus the non-interactive git settings and the deploy-key command.
+ */
+function sshChildEnv(sshKeyPath: string): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const name of SSH_INHERITED_ENV) {
+    const value = process.env[name];
+    if (value !== undefined) env[name] = value;
+  }
+  env.GIT_TERMINAL_PROMPT = '0';
+  env.GIT_SSH_COMMAND = `ssh -i ${sshKeyPath} -o StrictHostKeyChecking=accept-new`;
+  return env;
+}
+
 const PUSH_BACKOFF_CAP_MS = 900_000; // 15 min
 const UNPUSHED_CACHE_MS = 60_000; // §5.5
 
@@ -54,28 +75,18 @@ export class GitOps {
     this.backoffBaseMs = opts.backoffBaseMs ?? 30_000;
     this.now = opts.now ?? (() => Date.now());
     mkdirSync(this.repoDir, { recursive: true });
-    // GIT_SSH_COMMAND is only honored when set on the spawn env, and simple-git
-    // REPLACES (does not merge) process.env when a custom env is set — so we
-    // must spread process.env to keep PATH/HOME etc. Two consequences of the
-    // simple-git 3.x block-unsafe-operations plugin (P2 integration finding,
-    // D42): (1) it rejects an SSH command env var unless allowUnsafeSshCommand
-    // is enabled — legitimate here, the key path is operator config, not agent
-    // input; (2) it rejects inherited interactive vars (EDITOR/VISUAL/
-    // SSH_ASKPASS). A non-interactive service must never launch those anyway,
-    // so we strip them and force non-interactive git. When no key is set we
-    // leave the ambient env untouched (git inherits process.env directly).
+    // The keyed branch hands git an explicit, narrow environment. simple-git
+    // REPLACES (does not merge) process.env when .env() is used, so PATH/HOME
+    // and the few other variables ssh needs are copied across by name (see
+    // sshChildEnv) — never the whole ambient environment, so EDITOR/VISUAL/
+    // *_ASKPASS, proxy and secret variables do not reach the ssh child.
+    // simple-git 4.x rejects any guarded GIT_* variable passed through .env()
+    // unless it is named in allowEnvironment; that stopped startup with the
+    // default key path. The two we set on purpose are named there and nothing
+    // else is relaxed. With no key set, git inherits the ambient environment.
     this.git = opts.sshKeyPath
-      ? simpleGit({ baseDir: this.repoDir, unsafe: { allowUnsafeSshCommand: true } })
+      ? simpleGit({ baseDir: this.repoDir, allowEnvironment: [...SSH_GIT_ENV] }).env(sshChildEnv(opts.sshKeyPath))
       : simpleGit({ baseDir: this.repoDir });
-    if (opts.sshKeyPath) {
-      const { EDITOR: _e, VISUAL: _v, GIT_EDITOR: _ge, SSH_ASKPASS: _sa, GIT_ASKPASS: _ga, ...clean } =
-        process.env;
-      this.git.env({
-        ...clean,
-        GIT_TERMINAL_PROMPT: '0',
-        GIT_SSH_COMMAND: `ssh -i ${opts.sshKeyPath} -o StrictHostKeyChecking=accept-new`,
-      });
-    }
   }
 
   /**
