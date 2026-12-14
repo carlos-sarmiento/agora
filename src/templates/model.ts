@@ -1,5 +1,8 @@
 import type { ArtifactMeta } from "../types.js";
 import { esc, layout, metaBadges, humanSize } from "./layout.js";
+// /assets is cached for an hour: bump when model-viewer.js or .css changes so a
+// cached viewer never meets a preview body format it cannot read.
+const MODEL_VIEWER_ASSET_VERSION = "2026-12-14-1";
 export function modelPage(
   meta: ArtifactMeta,
   now: number,
@@ -16,7 +19,11 @@ export function modelPage(
       esc(url) +
       '?raw=1" download>Download original</a>',
     headExtra:
-      '<link rel="stylesheet" href="/assets/model-viewer.css"><script src="/assets/model-viewer.js" defer></script>',
+      '<link rel="stylesheet" href="/assets/model-viewer.css?v=' +
+      MODEL_VIEWER_ASSET_VERSION +
+      '"><script src="/assets/model-viewer.js?v=' +
+      MODEL_VIEWER_ASSET_VERSION +
+      '" defer></script>',
     body:
       projectsHtml +
       '<section class="model-viewer" data-preview="' +

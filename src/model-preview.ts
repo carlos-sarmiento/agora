@@ -3,17 +3,26 @@ import * as yauzl from "yauzl";
 import { SaxesParser, type SaxesTagNS } from "saxes";
 export class ModelPreviewError extends Error {}
 const MAX_BYTES = 32 * 1024 * 1024,
-  MAX_TRIANGLES = 200000,
-  MAX_VERTICES = 600000,
+  MAX_VERTICES = 1500000,
   MAX_ENTRIES = 2048;
+/** Expanded triangles one preview may contain (copies counted separately). */
+export const MAX_TRIANGLES = 1000000;
+const TOO_MANY =
+  "Preview exceeds 1,000,000 triangles. Download the original instead.";
 function bad(message: string): never {
   throw new ModelPreviewError(message);
 }
 type Vec = [number, number, number];
 type Mat = number[];
 const ID = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+/**
+ * Triangle corners as float32 offsets from `origin`, nine values per triangle.
+ * Offsets keep float32 precision for models placed far from the origin; bounds
+ * stay absolute.
+ */
 export interface Preview {
-  positions: number[];
+  positions: Float32Array;
+  origin: Vec;
   objects: number;
   triangles: number;
   bounds: { min: Vec; max: Vec };
@@ -49,9 +58,10 @@ function apply(p: Vec, m: Mat): Vec {
     p[0] * m[2]! + p[1] * m[5]! + p[2] * m[8]! + m[11]!,
   ];
 }
-function result(): Preview {
+function result(capacity = 4096): Preview {
   return {
-    positions: [],
+    positions: new Float32Array(capacity * 9),
+    origin: [0, 0, 0],
     objects: 0,
     triangles: 0,
     bounds: {
@@ -61,24 +71,68 @@ function result(): Preview {
   };
 }
 function triangle(out: Preview, points: Vec[]) {
-  if (++out.triangles > MAX_TRIANGLES)
-    bad("Preview exceeds 200,000 triangles. Download the original instead.");
+  if (out.triangles >= MAX_TRIANGLES) bad(TOO_MANY);
+  let at = out.triangles * 9;
+  if (at + 9 > out.positions.length) {
+    const grown = new Float32Array(
+      Math.min(out.positions.length * 2, MAX_TRIANGLES * 9),
+    );
+    grown.set(out.positions);
+    out.positions = grown;
+  }
+  if (!out.triangles) out.origin = [...points[0]!] as Vec;
   for (const p of points)
     for (let k = 0; k < 3; k++) {
       const v = p[k]!;
       if (!Number.isFinite(v) || Math.abs(v) > 1e9)
         bad("Transformed geometry exceeds preview limits.");
-      out.positions.push(v);
-      out.bounds.min[k] = Math.min(out.bounds.min[k]!, v);
-      out.bounds.max[k] = Math.max(out.bounds.max[k]!, v);
+      out.positions[at++] = v - out.origin[k]!;
+      if (v < out.bounds.min[k]!) out.bounds.min[k] = v;
+      if (v > out.bounds.max[k]!) out.bounds.max[k] = v;
     }
+  out.triangles++;
 }
 function complete(out: Preview) {
   if (!out.triangles)
     bad(
       "No supported model geometry was found. G-code-only archives cannot be previewed.",
     );
+  if (out.positions.length !== out.triangles * 9)
+    out.positions = out.positions.slice(0, out.triangles * 9);
   return out;
+}
+/** "AGP1" read as a little-endian uint32. */
+export const PREVIEW_MAGIC = 0x31504741;
+/**
+ * Binary preview body: magic, header byte length, JSON header padded with
+ * spaces to a 4-byte boundary, then the float32 positions (little-endian).
+ */
+export function encodePreview(p: Preview): Uint8Array {
+  let header = JSON.stringify({
+    objects: p.objects,
+    triangles: p.triangles,
+    origin: p.origin,
+    bounds: p.bounds,
+  });
+  header += " ".repeat((4 - ((8 + Buffer.byteLength(header)) % 4)) % 4);
+  const headerBytes = new TextEncoder().encode(header);
+  // A fresh, unpooled buffer so the worker can transfer it without copying.
+  const out = new Uint8Array(8 + headerBytes.length + p.positions.byteLength);
+  const view = new DataView(out.buffer);
+  view.setUint32(0, PREVIEW_MAGIC, true);
+  view.setUint32(4, headerBytes.length, true);
+  out.set(headerBytes, 8);
+  let at = 8 + headerBytes.length;
+  for (let i = 0; i < p.positions.length; i++, at += 4)
+    view.setFloat32(at, p.positions[i]!, true);
+  return out;
+}
+/** Parse and encode in one step: what the bounded worker returns. */
+export async function encodeModelPreview(
+  path: string,
+  format: "stl" | "3mf",
+): Promise<Uint8Array> {
+  return encodePreview(await parseModelPreview(path, format));
 }
 async function boundedFile(path: string) {
   const f = await openFile(path, "r");
@@ -98,11 +152,13 @@ async function boundedFile(path: string) {
   }
 }
 function stl(b: Buffer): Preview {
-  const out = result();
+  let out = result();
   out.objects = 1;
   if (b.length >= 84 && 84 + b.readUInt32LE(80) * 50 === b.length) {
     const count = b.readUInt32LE(80);
-    if (count > MAX_TRIANGLES) bad("Preview exceeds 200,000 triangles.");
+    if (count > MAX_TRIANGLES) bad(TOO_MANY);
+    out = result(Math.max(count, 1));
+    out.objects = 1;
     for (let i = 0; i < count; i++) {
       const pts: Vec[] = [];
       for (let j = 0; j < 3; j++) {
@@ -296,7 +352,7 @@ function xml(
   parser.on("error", () => bad("Malformed model XML."));
   parser.on("opentag", (tag) => {
     if (
-      ++nodes > 1500000 ||
+      ++nodes > 3000000 ||
       stack.length >= 64 ||
       Object.keys(tag.attributes).length > 64
     )
@@ -325,8 +381,10 @@ interface Ref {
   matrix: Mat;
 }
 interface Obj {
-  vertices: Vec[];
-  triangles: number[][];
+  // Flat x,y,z triples and v1,v2,v3 index triples: nested arrays cost several
+  // times more heap per triangle than the bounded worker can spare.
+  vertices: number[];
+  triangles: number[];
   components: Ref[];
 }
 interface Model {
@@ -384,18 +442,18 @@ function model(bytes: Buffer, path: string): Model {
         m.objects.set(id, obj);
       } else if (tag.local === "vertex" && parent === "vertices" && obj) {
         if (++vertices > MAX_VERTICES) bad("Too many model vertices.");
-        obj.vertices.push([
+        obj.vertices.push(
           number(attr(tag, "x")),
           number(attr(tag, "y")),
           number(attr(tag, "z")),
-        ]);
+        );
       } else if (tag.local === "triangle" && parent === "triangles" && obj) {
-        if (++faces > MAX_TRIANGLES) bad("Preview exceeds 200,000 triangles.");
-        obj.triangles.push([
+        if (++faces > MAX_TRIANGLES) bad(TOO_MANY);
+        obj.triangles.push(
           integer(attr(tag, "v1")),
           integer(attr(tag, "v2")),
           integer(attr(tag, "v3")),
-        ]);
+        );
       } else if (tag.local === "component" && parent === "components" && obj) {
         if (obj.components.length >= 4096) bad("Too many components.");
         obj.components.push(ref(tag));
@@ -473,11 +531,16 @@ export async function parseModelPreview(
     } else {
       if (!o.triangles.length) bad("Object has no triangle geometry.");
       out.objects++;
-      for (const t of o.triangles) {
-        const pts = t.map((i) => {
-          let p = o.vertices[i];
-          if (!p) bad("Triangle references an invalid vertex.");
-          p = [...p];
+      const vertexCount = o.vertices.length / 3;
+      for (let f = 0; f < o.triangles.length; f += 3) {
+        const pts = [0, 1, 2].map((corner) => {
+          const i = o.triangles[f + corner]!;
+          if (i >= vertexCount) bad("Triangle references an invalid vertex.");
+          let p: Vec = [
+            o.vertices[i * 3]!,
+            o.vertices[i * 3 + 1]!,
+            o.vertices[i * 3 + 2]!,
+          ];
           let coordinateUnit = m.unit;
           for (const tr of transforms) {
             // Convert child coordinates into the referring model before its

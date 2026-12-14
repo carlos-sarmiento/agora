@@ -19,6 +19,48 @@
     status.textContent = message + " Original download remains available.";
     root.querySelectorAll("button").forEach((b) => (b.disabled = true));
   }
+  // Must match MAX_TRIANGLES and PREVIEW_MAGIC in src/model-preview.ts.
+  const MAX_TRIANGLES = 1000000,
+    MAGIC = 0x31504741;
+  function vec(v) {
+    return Array.isArray(v) && v.length === 3 && v.every(Number.isFinite);
+  }
+  // Binary body: magic, header length, JSON header, float32 positions (LE).
+  function decode(body) {
+    const view = new DataView(body);
+    if (body.byteLength < 8 || view.getUint32(0, true) !== MAGIC)
+      throw Error("Invalid preview geometry.");
+    const size = view.getUint32(4, true);
+    if (size > 4096 || 8 + size > body.byteLength || (8 + size) % 4)
+      throw Error("Invalid geometry metadata.");
+    let data;
+    try {
+      data = JSON.parse(
+        new TextDecoder().decode(new Uint8Array(body, 8, size)),
+      );
+    } catch {
+      throw Error("Invalid geometry metadata.");
+    }
+    if (
+      !data ||
+      !data.bounds ||
+      ![data.bounds.min, data.bounds.max, data.origin].every(vec) ||
+      !Number.isInteger(data.objects) ||
+      data.objects < 1 ||
+      !Number.isInteger(data.triangles) ||
+      data.triangles < 1 ||
+      data.triangles > MAX_TRIANGLES
+    )
+      throw Error("Invalid or oversized preview geometry.");
+    if (body.byteLength - 8 - size !== data.triangles * 36)
+      throw Error("Invalid geometry metadata.");
+    const p = new Float32Array(data.triangles * 9);
+    for (let i = 0, at = 8 + size; i < p.length; i++, at += 4) {
+      p[i] = view.getFloat32(at, true);
+      if (!Number.isFinite(p[i])) throw Error("Invalid preview geometry.");
+    }
+    return { data, p };
+  }
   function shader(type, source) {
     const s = gl.createShader(type);
     gl.shaderSource(s, source);
@@ -157,34 +199,19 @@
         } catch {}
         throw Error(reason);
       }
-      const data = await response.json();
+      const { data, p } = decode(await response.arrayBuffer());
       if (disposed) return;
-      const p = data.positions;
-      if (
-        !Array.isArray(p) ||
-        !p.length ||
-        p.length % 9 ||
-        p.length > 4500000 ||
-        !p.every(Number.isFinite)
-      )
-        throw Error("Invalid or oversized preview geometry.");
-      if (
-        !data.bounds ||
-        ![data.bounds.min, data.bounds.max].every(
-          (v) => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite),
-        ) ||
-        !Number.isInteger(data.objects) ||
-        data.objects < 1 ||
-        data.triangles !== p.length / 9
-      )
-        throw Error("Invalid geometry metadata.");
       const min = data.bounds.min,
         max = data.bounds.max,
-        center = min.map((v, i) => (v + max[i]) / 2),
+        origin = data.origin,
+        center = min.map((v, i) => (v + max[i]) / 2 - origin[i]),
         radius = Math.hypot(...max.map((v, i) => (v - min[i]) / 2));
       if (!Number.isFinite(radius) || radius <= 0)
         throw Error("Geometry has no renderable extent.");
-      const vertices = new Float32Array(p.length * 2);
+      // 16 bytes per corner: float32 position, then a byte-packed unit normal.
+      const vertices = new ArrayBuffer((p.length / 3) * 16),
+        floats = new Float32Array(vertices),
+        bytes = new Int8Array(vertices);
       for (let i = 0; i < p.length; i += 9) {
         const a = [p[i + 3] - p[i], p[i + 4] - p[i + 1], p[i + 5] - p[i + 2]],
           b = [p[i + 6] - p[i], p[i + 7] - p[i + 1], p[i + 8] - p[i + 2]],
@@ -194,12 +221,13 @@
             a[0] * b[1] - a[1] * b[0],
           ],
           len = Math.hypot(...n) || 1;
-        for (let v = 0; v < 3; v++)
+        for (let v = 0; v < 3; v++) {
+          const corner = i / 3 + v;
           for (let k = 0; k < 3; k++) {
-            vertices[(i / 3 + v) * 6 + k] =
-              (p[i + v * 3 + k] - center[k]) / radius;
-            vertices[(i / 3 + v) * 6 + 3 + k] = n[k] / len;
+            floats[corner * 4 + k] = (p[i + v * 3 + k] - center[k]) / radius;
+            bytes[corner * 16 + 12 + k] = Math.round((n[k] / len) * 127);
           }
+        }
       }
       program = gl.createProgram();
       const vs = shader(
@@ -221,13 +249,13 @@
       buffer = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
       gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);
-      for (const [name, offset] of [
-        ["pos", 0],
-        ["normal", 12],
+      for (const [name, type, normalized, offset] of [
+        ["pos", gl.FLOAT, false, 0],
+        ["normal", gl.BYTE, true, 12],
       ]) {
         const a = gl.getAttribLocation(program, name);
         gl.enableVertexAttribArray(a);
-        gl.vertexAttribPointer(a, 3, gl.FLOAT, false, 24, offset);
+        gl.vertexAttribPointer(a, 3, type, normalized, 16, offset);
       }
       gl.enable(gl.DEPTH_TEST);
       count = p.length / 3;

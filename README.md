@@ -58,8 +58,11 @@ separate from normal upload/storage policy. Archive contents are not extracted
 to disk and external resources are never fetched. Preview responses use the
 same authentication and artifact-liveness checks as the viewer. Limits include
 32 MiB STL input, 128 MiB 3MF input, 2,048 archive entries, 32 MiB per geometry
-XML part, 64 MiB total decompressed geometry XML, 200,000 expanded triangles,
-4,096 component instances and 32 component levels. Materials and textures are
+XML part, 64 MiB total decompressed geometry XML, 1,000,000 expanded triangles
+(every placed copy counts), 1,500,000 vertices, 4,096 component instances and
+32 component levels. Geometry reaches the browser as a compact binary body
+(a small JSON header, then float32 corner positions relative to an origin), so
+a full-limit preview is about 36 MB rather than several times that as JSON. Materials and textures are
 not rendered; unsupported required 3MF extensions receive an explicit error.
 
 Run the optional actual-file browser check by setting `AGORA_REAL_3MF` to an

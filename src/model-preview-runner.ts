@@ -2,15 +2,16 @@ import { Worker } from "node:worker_threads";
 
 // Bound CPU/memory off the HTTP event loop; reject excess work rather than queue it.
 let active = 0;
+/** Resolves to the binary preview body described by encodePreview. */
 export async function modelPreview(
   path: string,
   format: "stl" | "3mf",
-): Promise<unknown> {
+): Promise<Uint8Array> {
   if (active >= 2)
     throw new Error("Preview service is busy. Please try again shortly.");
   active++;
   try {
-    return await new Promise((resolve, reject) => {
+    return await new Promise<Uint8Array>((resolve, reject) => {
       const module = new URL(
         import.meta.url.endsWith(".ts")
           ? "./model-preview.ts"
@@ -21,7 +22,7 @@ export async function modelPreview(
         `
         const {parentPort,workerData}=require('node:worker_threads');
         import(workerData.module).then(async m=>{
-          try { parentPort.postMessage({ok:true,data:await m.parseModelPreview(workerData.path,workerData.format)}); }
+          try { const data=await m.encodeModelPreview(workerData.path,workerData.format); parentPort.postMessage({ok:true,data},[data.buffer]); }
           catch(e) { parentPort.postMessage({ok:false,error:e instanceof m.ModelPreviewError ? e.message : 'Unable to preview this model safely.'}); }
         }).catch(()=>parentPort.postMessage({ok:false,error:'Model preview is unavailable.'}));
       `,
@@ -36,12 +37,12 @@ export async function modelPreview(
         },
       );
       let settled = false;
-      const finish = (error: string | null, data?: unknown) => {
+      const finish = (error: string | null, data?: Uint8Array) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         void worker.terminate().then(
-          () => (error ? reject(new Error(error)) : resolve(data)),
+          () => (error ? reject(new Error(error)) : resolve(data!)),
           () => reject(new Error("Model preview worker cleanup failed.")),
         );
       };
@@ -51,7 +52,7 @@ export async function modelPreview(
       );
       worker.once(
         "message",
-        (result: { ok: boolean; data?: unknown; error?: string }) =>
+        (result: { ok: boolean; data?: Uint8Array; error?: string }) =>
           finish(
             result.ok
               ? null

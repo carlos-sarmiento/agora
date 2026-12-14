@@ -55,7 +55,11 @@ it.each(["stl", "3mf"])(
     const server = app();
     const page = await server.request("/models/part." + ext);
     expect(page.status).toBe(200);
-    expect(await page.text()).toContain("model-viewer");
+    const html = await page.text();
+    expect(html).toContain("model-viewer");
+    // The viewer reads the binary preview format; a versioned URL keeps a
+    // cached pre-binary script from being reused after deploy.
+    expect(html).toMatch(/\/assets\/model-viewer\.js\?v=[\w-]+"/);
     const raw = await server.request("/models/part." + ext + "?raw=1");
     expect(raw.headers.get("content-type")).toBe(mimeFor(ext));
     expect(Buffer.from(await raw.arrayBuffer())).toEqual(bytes);
@@ -93,4 +97,24 @@ it("advertises formats without changing configured allowlist semantics", () => {
   expect(DEFAULT_ALLOWED_EXTENSIONS).toContain("3mf");
   expect(mimeFor("stl")).toBe("model/stl");
   expect(mimeFor("3mf")).toBe("model/3mf");
+});
+it("serves a successful preview as compact binary geometry", async () => {
+  const b = Buffer.alloc(134);
+  b.writeUInt32LE(1, 80);
+  [0, 0, 0, 10, 0, 0, 0, 10, 5].forEach((n, i) => b.writeFloatLE(n, 96 + i * 4));
+  await h.store.publish(
+    { project: "models", name: "ok.stl", content: b, description: "Model", ttl_days: 7 },
+    "test",
+  );
+  const res = await app().request("/models/ok.stl?preview=1");
+  expect(res.status).toBe(200);
+  expect(res.headers.get("content-type")).toBe("application/octet-stream");
+  const body = Buffer.from(await res.arrayBuffer());
+  expect(body.readUInt32LE(0)).toBe(0x31504741);
+  const size = body.readUInt32LE(4);
+  expect(JSON.parse(body.subarray(8, 8 + size).toString())).toMatchObject({
+    objects: 1,
+    triangles: 1,
+  });
+  expect(body.length).toBe(8 + size + 36);
 });

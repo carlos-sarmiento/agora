@@ -3,7 +3,18 @@ import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ZipFile } from "yazl";
-import { parseModelPreview, ModelPreviewError } from "../src/model-preview.js";
+import {
+  parseModelPreview,
+  encodePreview,
+  ModelPreviewError,
+  MAX_TRIANGLES,
+  PREVIEW_MAGIC,
+  type Preview,
+} from "../src/model-preview.js";
+/** Absolute corner coordinates: positions are stored relative to origin. */
+function absolute(p: Preview): number[] {
+  return Array.from(p.positions, (v, i) => v + p.origin[i % 3]!);
+}
 let dir: string;
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "agora-model-"));
@@ -179,7 +190,7 @@ it.each([
       triangles: 1,
       bounds: { min, max },
     });
-    expect(out.positions.slice(0, 3)).toEqual(min);
+    expect(absolute(out).slice(0, 3)).toEqual(min);
   },
 );
 it("composes nested external component references in each referring unit", async () => {
@@ -206,7 +217,7 @@ it("composes nested external component references in each referring unit", async
     triangles: 1,
     bounds: { min: [50, 7, 0], max: [70, 17, 5] },
   });
-  expect(out.positions).toEqual([50, 7, 0, 70, 7, 0, 50, 17, 5]);
+  expect(absolute(out)).toEqual([50, 7, 0, 70, 7, 0, 50, 17, 5]);
 });
 it("rejects malformed ZIP files", async () => {
   const p = join(dir, "bad.3mf");
@@ -232,4 +243,69 @@ it("rejects external root relationship", async () => {
     "3D/3dmodel.model": model(),
   });
   await expect(parseModelPreview(p, "3mf")).rejects.toThrow("External");
+});
+it("keeps float32 precision for parts placed far from the origin", async () => {
+  const out = await parse(
+    model(undefined, '<item objectid="1" transform="1 0 0 0 1 0 0 0 1 100000 0 0"/>'),
+  );
+  expect(out.origin).toEqual([100000, 0, 0]);
+  expect(absolute(out)).toEqual([100000, 0, 0, 100010, 0, 0, 100000, 10, 5]);
+});
+function gridModel(n: number, copies: number) {
+  const v: string[] = [];
+  const t: string[] = [];
+  for (let i = 0; i <= n; i++)
+    for (let j = 0; j <= n; j++)
+      v.push('<vertex x="' + i + '" y="' + j + '" z="' + ((i * j) % 7) + '"/>');
+  for (let i = 0; i < n; i++)
+    for (let j = 0; j < n; j++) {
+      const a = i * (n + 1) + j;
+      t.push(
+        '<triangle v1="' + a + '" v2="' + (a + 1) + '" v3="' + (a + n + 1) + '"/>',
+        '<triangle v1="' + (a + 1) + '" v2="' + (a + n + 2) + '" v3="' + (a + n + 1) + '"/>',
+      );
+    }
+  const grid =
+    '<object id="1"><mesh><vertices>' + v.join("") + "</vertices><triangles>" +
+    t.join("") + "</triangles></mesh></object>";
+  const items = Array.from(
+    { length: copies },
+    (_, k) => '<item objectid="1" transform="1 0 0 0 1 0 0 0 1 ' + k * 200 + ' 0 0"/>',
+  ).join("");
+  return model(grid, items);
+}
+it("counts every placed copy of a shared mesh", async () => {
+  const n = 120; // 2 * 120 * 120 = 28,800 triangles per copy
+  const out = await parse(gridModel(n, 4));
+  expect(out.objects).toBe(4);
+  expect(out.triangles).toBe(4 * 2 * n * n);
+  expect(out.positions.length).toBe(out.triangles * 9);
+  expect(out.bounds.max[0]).toBe(3 * 200 + n);
+});
+it("rejects previews whose expanded copies exceed the triangle limit", async () => {
+  const perCopy = 2 * 120 * 120;
+  const copies = Math.floor(MAX_TRIANGLES / perCopy) + 1;
+  await expect(parse(gridModel(120, copies))).rejects.toThrow(
+    "Preview exceeds 1,000,000 triangles",
+  );
+});
+it("encodes a compact binary preview that round-trips", async () => {
+  const out = await parse(model());
+  const bytes = encodePreview(out);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  expect(view.getUint32(0, true)).toBe(PREVIEW_MAGIC);
+  const size = view.getUint32(4, true);
+  expect((8 + size) % 4).toBe(0);
+  const header = JSON.parse(Buffer.from(bytes.subarray(8, 8 + size)).toString());
+  expect(header).toEqual({
+    objects: 1,
+    triangles: 1,
+    origin: [0, 0, 0],
+    bounds: { min: [0, 0, 0], max: [10, 10, 5] },
+  });
+  expect(bytes.byteLength - 8 - size).toBe(36);
+  const floats = Array.from({ length: 9 }, (_, i) =>
+    view.getFloat32(8 + size + i * 4, true),
+  );
+  expect(floats).toEqual([0, 0, 0, 10, 0, 0, 0, 10, 5]);
 });

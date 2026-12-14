@@ -394,7 +394,10 @@ async function serveViewer(
 
   if (ext === 'stl' || ext === '3mf') {
     if (c.req.query('preview') === '1') {
-      try { return c.json(await modelPreview(abs, ext)); }
+      try {
+        const body = await modelPreview(abs, ext);
+        return c.body(body as Uint8Array<ArrayBuffer>, 200, {'Content-Type': 'application/octet-stream'});
+      }
       catch (error) {
         return c.json({error: error instanceof Error ? error.message : 'Model preview unavailable.'}, 422);
       }

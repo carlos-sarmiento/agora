@@ -133,15 +133,23 @@ for (const file of ["mesh.stl", "assembly.3mf"])
 test("renderer handles a valid triangle independently of parser", async ({
   page,
 }) => {
+  // Hand-built body in the documented wire format, independent of the encoder.
+  let header = JSON.stringify({
+    objects: 1,
+    triangles: 1,
+    origin: [100, 0, 0],
+    bounds: { min: [100, 0, 0], max: [110, 10, 5] },
+  });
+  header += " ".repeat((4 - ((8 + header.length) % 4)) % 4);
+  const body = Buffer.alloc(8 + header.length + 36);
+  body.writeUInt32LE(0x31504741, 0);
+  body.writeUInt32LE(header.length, 4);
+  body.write(header, 8);
+  [0, 0, 0, 10, 0, 0, 0, 10, 5].forEach((n, i) =>
+    body.writeFloatLE(n, 8 + header.length + i * 4),
+  );
   await page.route("**/fixture/mesh.stl?preview=1", (route) =>
-    route.fulfill({
-      json: {
-        positions: [0, 0, 0, 10, 0, 0, 0, 10, 5],
-        objects: 1,
-        triangles: 1,
-        bounds: { min: [0, 0, 0], max: [10, 10, 5] },
-      },
-    }),
+    route.fulfill({ contentType: "application/octet-stream", body }),
   );
   await page.goto(f.base + "/fixture/mesh.stl");
   if (await noWebGL(page)) return;
