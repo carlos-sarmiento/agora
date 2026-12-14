@@ -402,6 +402,19 @@ async function serveViewer(
     return c.html(modelPage(meta, now, store.contentExpirationEnabled, projectsHtml));
   }
 
+  // A browser embedding the canonical URL (<img>, <video>, <audio>, for example
+  // a Markdown image in a chat) needs the bytes, not the viewer page. Browsers
+  // say so in Sec-Fetch-Dest; a navigation sends "document" and gets the viewer.
+  // Both representations (viewer HTML and bytes) vary on it, so declare that first.
+  const dest = c.req.header('sec-fetch-dest');
+  if (IMAGE_EXTS.has(ext) || VIDEO_EXTS.has(ext) || AUDIO_EXTS.has(ext)) c.header('Vary', 'Sec-Fetch-Dest');
+  if ((dest === 'image' && IMAGE_EXTS.has(ext))
+    || ((dest === 'video' || dest === 'audio') && (VIDEO_EXTS.has(ext) || AUDIO_EXTS.has(ext)))) {
+    // Same byte path as bundle files: media elements probe with Range and seek.
+    c.set('rawArtifact', true);
+    return serveBundleFile(c, abs, name);
+  }
+
   // image / video / audio viewers.
   if (IMAGE_EXTS.has(ext)) {
     return c.html(mediaPage(meta, 'image', now, store.contentExpirationEnabled, projectsHtml));

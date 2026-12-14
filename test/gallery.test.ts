@@ -187,6 +187,40 @@ describe('Gallery', () => {
     const raw = await fetch(`${ctx.base}/demo/hero.png?raw=1`);
     expect(Buffer.from(await raw.arrayBuffer())).toEqual(PNG);
 
+    // An <img> embedding the canonical URL gets the bytes; a navigation gets the viewer.
+    const embedded = await fetch(`${ctx.base}/demo/hero.png`, { headers: { 'Sec-Fetch-Dest': 'image' } });
+    expect(embedded.status).toBe(200);
+    expect(embedded.headers.get('content-type')).toBe('image/png');
+    expect(embedded.headers.get('vary')).toContain('Sec-Fetch-Dest');
+    expect(Buffer.from(await embedded.arrayBuffer())).toEqual(PNG);
+    const viewer = await fetch(`${ctx.base}/demo/hero.png`, { headers: { 'Sec-Fetch-Dest': 'document' } });
+    expect(viewer.headers.get('content-type')).toContain('text/html');
+    expect(viewer.headers.get('vary')).toContain('Sec-Fetch-Dest');
+    expect(await viewer.text()).toContain('hero.png?raw=1');
+
+    // An <audio>/<video> probe gets range responses on the canonical URL.
+    const wav = Buffer.from(Array.from({ length: 64 }, (_, i) => i));
+    const published = await call(ctx.base, 'publish_artifact', {
+      project: 'demo', name: 'tone.wav', upload_handle: await upload(ctx.base, wav), description: 'Tone',
+    });
+    expect(published.url).toBe('http://localhost:8700/demo/tone.wav');
+    const probe = await fetch(`${ctx.base}/demo/tone.wav`, { headers: { 'Sec-Fetch-Dest': 'audio', Range: 'bytes=0-1' } });
+    expect(probe.status).toBe(206);
+    expect(probe.headers.get('content-range')).toBe('bytes 0-1/64');
+    expect(probe.headers.get('content-length')).toBe('2');
+    expect(probe.headers.get('accept-ranges')).toBe('bytes');
+    expect(Buffer.from(await probe.arrayBuffer())).toEqual(wav.subarray(0, 2));
+    const seek = await fetch(`${ctx.base}/demo/tone.wav`, { headers: { 'Sec-Fetch-Dest': 'audio', Range: 'bytes=60-' } });
+    expect(seek.status).toBe(206);
+    expect(seek.headers.get('content-range')).toBe('bytes 60-63/64');
+    expect(Buffer.from(await seek.arrayBuffer())).toEqual(wav.subarray(60));
+    const beyond = await fetch(`${ctx.base}/demo/tone.wav`, { headers: { 'Sec-Fetch-Dest': 'audio', Range: 'bytes=64-' } });
+    expect(beyond.status).toBe(416);
+    expect(beyond.headers.get('content-range')).toBe('bytes */64');
+    const audioViewer = await fetch(`${ctx.base}/demo/tone.wav`);
+    expect(audioViewer.headers.get('content-type')).toContain('text/html');
+    expect(audioViewer.headers.get('vary')).toContain('Sec-Fetch-Dest');
+
     const zipResponse = await fetch(`${ctx.base}/demo/gallery/launch/download.zip`);
     expect(zipResponse.status).toBe(200);
     expect(zipResponse.headers.get('content-type')).toBe('application/zip');

@@ -6,7 +6,8 @@ One process serves three surfaces:
 
 - a **web layer** — dashboard at `/`, artifacts at
   `/{project}/{name}`, galleries at `/{project}/gallery/{name}`, raw bytes via
-  `?raw=1`;
+  `?raw=1` (an `<img>`, `<video>` or `<audio>` embedding the plain artifact URL
+  also gets the bytes, selected by `Sec-Fetch-Dest`);
 - a **bearer-authenticated MCP endpoint** at `POST /mcp` (streamable HTTP,
   stateless, eighteen tools);
 - a **bearer-authenticated upload endpoint** at `POST /upload` that streams up
