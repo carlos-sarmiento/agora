@@ -2,7 +2,7 @@
   "name": "agora-pcb-package",
   "private": true,
   "type": "module",
-  "packageManager": "pnpm@10.0.0",
+  "packageManager": "pnpm@10.34.5",
   "description": "Packs a PCB assembly (KiCad GLB, Gerbers, board file, optional enclosure) into one .glb that Agora's board viewer opens.",
   "bin": {
     "agora-pcb-package": "pack.mjs"
