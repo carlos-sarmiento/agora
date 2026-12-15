@@ -18,3 +18,4 @@ test/fixtures/md/tone.wav
 # Playwright output
 playwright-report/
 test-results/
+public/board-viewer.js

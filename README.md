@@ -70,6 +70,32 @@ authorized local sliced archive when invoking the browser suite. The real latch
 fixture is deliberately not committed. GPU-less browsers verify the explicit
 WebGL-unavailable/download fallback; Chromium also checks actual rendered pixels.
 
+## PCB and GLB viewer
+
+`.glb` artifacts (`model/gltf-binary`) open in a three.js viewer that loads
+the original bytes from `?raw=1` in the browser; the server only serves the
+file. Any glTF binary shows as an orbitable model. Files written by
+[`tools/pcb-package`](tools/pcb-package/README.md) also carry an `agora_pcb`
+manifest in the root `extras`, which turns on:
+
+- several boards in one file, each with its own button and URL hash
+  (`#board=s19&mode=routing`);
+- board-only, assembled (enclosure), exploded and lift-parts views, with tap to
+  identify any part by reference, value, footprint and side;
+- per-net copper routing drawn from the released Gerbers, with front, back and
+  X-ray sides, net highlight, pours, silk and reference labels;
+- LED light groups with on/off and brightness, plus a studio light level;
+- phone layouts down to 375 px wide.
+
+Nothing in the viewer is board-specific, so a new board or revision needs a new
+file, not a code change or deploy. Routing markup from the file is rebuilt
+from an allow-list of SVG geometry elements, never assigned as HTML. The
+manifest is versioned; the viewer refuses formats it does not know and keeps
+the download available. `viewer/board` is bundled into
+`public/board-viewer.js` by `npm run build` (also run by `test:browser` and the
+Docker build); bump `BOARD_VIEWER_ASSET_VERSION` in `src/templates/board.ts`
+when the viewer changes.
+
 ## Requirements
 
 - Node 24 (Active LTS) for a local run, or Docker.
@@ -153,7 +179,7 @@ as are the retired `*_days`, `*_minutes`, `*_seconds` and `*_ms` keys.
 
 Default `allowed_extensions`: `md txt html css js json csv png jpg jpeg gif webp
 svg mp4 webm mp3 wav pdf zip ico woff woff2 mjs wasm avif webmanifest map ttf otf
-stl 3mf`.
+stl 3mf glb`.
 
 Minimal config:
 

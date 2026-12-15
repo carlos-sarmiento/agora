@@ -170,7 +170,7 @@ describe('isAllowed', () => {
     expect(DEFAULT_ALLOWED_EXTENSIONS).toEqual([
       'md', 'txt', 'html', 'css', 'js', 'json', 'csv', 'png', 'jpg', 'jpeg',
       'gif', 'webp', 'svg', 'mp4', 'webm', 'mp3', 'wav', 'pdf', 'zip', 'ico',
-      'woff', 'woff2', 'mjs', 'wasm', 'avif', 'webmanifest', 'map', 'ttf', 'otf', 'stl', '3mf',
+      'woff', 'woff2', 'mjs', 'wasm', 'avif', 'webmanifest', 'map', 'ttf', 'otf', 'stl', '3mf', 'glb',
     ]);
   });
 

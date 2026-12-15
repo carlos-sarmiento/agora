@@ -28,6 +28,7 @@ import { markdownPage } from '../templates/markdown.js';
 import { codePage } from '../templates/code.js';
 import { mediaPage } from '../templates/media.js';
 import { modelPage } from '../templates/model.js';
+import { boardPage } from '../templates/board.js';
 import { modelPreview } from '../model-preview-runner.js';
 import { galleryPage } from '../templates/gallery.js';
 import { esc } from '../templates/layout.js';
@@ -404,6 +405,11 @@ async function serveViewer(
     }
     return c.html(modelPage(meta, now, store.contentExpirationEnabled, projectsHtml));
   }
+
+  // GLB opens in the board viewer, which loads the original bytes from ?raw=1
+  // in the browser. PCB files from tools/pcb-package carry their own manifest,
+  // so new boards need a new file, never a viewer change.
+  if (ext === 'glb') return c.html(boardPage(meta, now, store.contentExpirationEnabled, projectsHtml));
 
   // A browser embedding the canonical URL (<img>, <video>, <audio>, for example
   // a Markdown image in a chat) needs the bytes, not the viewer page. Browsers

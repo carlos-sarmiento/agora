@@ -1,0 +1,25 @@
+{
+  "name": "agora-pcb-package",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.0.0",
+  "description": "Packs a PCB assembly (KiCad GLB, Gerbers, board file, optional enclosure) into one .glb that Agora's board viewer opens.",
+  "bin": {
+    "agora-pcb-package": "pack.mjs"
+  },
+  "scripts": {
+    "pack": "node pack.mjs"
+  },
+  "dependencies": {
+    "@gltf-transform/core": "^4.5.1",
+    "@gltf-transform/extensions": "^4.5.1",
+    "@gltf-transform/functions": "^4.5.1",
+    "@tracespace/parser": "5.0.0-alpha.0",
+    "@tracespace/plotter": "5.0.0-alpha.0",
+    "@tracespace/renderer": "5.0.0-alpha.0",
+    "fflate": "^0.8.2",
+    "hast-util-to-html": "^9.0.7",
+    "meshoptimizer": "^1.0.0",
+    "playwright-core": "^1"
+  }
+}

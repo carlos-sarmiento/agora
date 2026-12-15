@@ -216,6 +216,18 @@ project/name with `static_site` and its base path, preserving the viewing link.
 If static hosting is unavailable, report the missing content-host configuration;
 do not relax authentication or use `bundle` as a workaround.
 
+## PCB assemblies and other 3D models
+
+Publish a `.glb` (media type `model/gltf-binary`, `kind: "auto"`) and its viewing
+URL opens Agora's board viewer. Any glTF binary orbits as a plain model. A file
+made by the repository's `tools/pcb-package` packer also carries its boards,
+parts, lift, enclosure layers, LED lights and per-net Gerber routing, so a new
+board or revision is just a new file: no HTML build, viewer edit or deploy.
+Build it from the board's KiCad files (`node pack.mjs --pcb Board.kicad_pcb -o
+board.glb`, or a `spec.json` for several boards, enclosures and LEDs; see that
+tool's README), check the warnings it prints, then upload it like any other
+file. STL and 3MF keep their own preview.
+
 Gallery images are owned by their gallery. Use `manage_gallery` for changes to
 them rather than the independent artifact overwrite/delete tools.
 

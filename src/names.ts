@@ -27,7 +27,7 @@ export const RESERVED_PROJECT_NAMES: ReadonlySet<string> = new Set([
 export const DEFAULT_ALLOWED_EXTENSIONS: readonly string[] = [
   'md', 'txt', 'html', 'css', 'js', 'json', 'csv', 'png', 'jpg', 'jpeg',
   'gif', 'webp', 'svg', 'mp4', 'webm', 'mp3', 'wav', 'pdf', 'zip', 'ico',
-  'woff', 'woff2', 'mjs', 'wasm', 'avif', 'webmanifest', 'map', 'ttf', 'otf', 'stl', '3mf',
+  'woff', 'woff2', 'mjs', 'wasm', 'avif', 'webmanifest', 'map', 'ttf', 'otf', 'stl', '3mf', 'glb',
 ];
 
 /** Exhaustive extension → MIME map. */
@@ -59,6 +59,7 @@ const MIME_MAP: Readonly<Record<string, string>> = {
   pdf: 'application/pdf',
   stl: 'model/stl',
   '3mf': 'model/3mf',
+  glb: 'model/gltf-binary',
   zip: 'application/zip',
   ico: 'image/x-icon',
   woff: 'font/woff',

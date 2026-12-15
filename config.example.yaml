@@ -12,7 +12,7 @@ max_ttl: 30d                        # whole days, 1d–30d
 staging_claim: 30m                  # > 0
 max_upload_mb: 1024                 # cap
 allowed_extensions: [md, txt, html, css, js, json, csv, png, jpg, jpeg, gif,
-                     webp, svg, mp4, webm, mp3, wav, pdf, zip, ico, woff, woff2, mjs, wasm, avif, webmanifest, map, ttf, otf, stl, 3mf]
+                     webp, svg, mp4, webm, mp3, wav, pdf, zip, ico, woff, woff2, mjs, wasm, avif, webmanifest, map, ttf, otf, stl, 3mf, glb]
 git:
   remote: ""                        # empty/absent ⇒ push disabled
   branch: master                    # used everywhere

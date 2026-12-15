@@ -12,6 +12,7 @@ COPY package.json package-lock.json ./
 RUN npm ci
 COPY tsconfig.json ./
 COPY src ./src
+COPY viewer ./viewer
 RUN npm run build
 
 # --- runtime stage: git + ssh for simple-git, prod deps only ---
@@ -31,6 +32,7 @@ RUN npm ci --omit=dev
 COPY --from=build /app/dist ./dist
 COPY skill ./skill
 COPY public ./public
+COPY --from=build /app/public/board-viewer.js ./public/board-viewer.js
 COPY --from=kalip-init /usr/local/bin/kalip-init /usr/local/bin/kalip-init
 COPY --chmod=0755 containers/entrypoint.sh /usr/local/bin/agora-entrypoint
 # The CI builder daemon runs with a restrictive umask, so EVERYTHING created

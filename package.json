@@ -1,19 +1,20 @@
 {
   "name": "agora",
-  "version": "2026.12.13",
+  "version": "2026.12.15",
   "private": true,
   "type": "module",
   "engines": {
     "node": ">=24"
   },
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && node viewer/build.mjs",
+    "build:viewer": "node viewer/build.mjs",
     "dev": "tsx watch src/main.ts",
     "start": "node dist/main.js",
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json && tsc --noEmit -p tsconfig.browser.json",
-    "test:browser": "playwright test"
+    "test:browser": "node viewer/build.mjs && playwright test"
   },
   "dependencies": {
     "@hono/node-server": "^2.0.8",
@@ -44,6 +45,8 @@
     "@types/node": "^24",
     "@types/yauzl": "^3.4.0",
     "@types/yazl": "^3.3.1",
+    "esbuild": "^0.28.2",
+    "three": "^0.187.0",
     "tsx": "^4",
     "typescript": "^5.9",
     "vitest": "^4.0.0"
