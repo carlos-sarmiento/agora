@@ -8,6 +8,8 @@ test.beforeAll(async () => {
   f = await startBundleFixture();
   await f.publishFile("board.glb", boardGlb(boardManifest(), BOARD_BOXES));
   await f.publishFile("plain.glb", boardGlb(undefined, BOARD_BOXES));
+  const straight = boardManifest(); (straight.boards[0] as Record<string, unknown>).spread = 0;
+  await f.publishFile("straight.glb", boardGlb(straight, BOARD_BOXES));
   await f.publishFile("future.glb", boardGlb({ ...boardManifest(), version: 99 }, BOARD_BOXES));
   await f.publishFile("broken.glb", "not a model");
   // 20 x 400 x 20 mm upright rod: the long axis points at the camera in the Front and Back presets.
@@ -48,8 +50,16 @@ test("board file drives modes, lift, LEDs and sanitized routing from its manifes
   expect(await state()).toMatchObject({ board: "demo", components: 3, front: 2, rear: ["J1"], routing: true, lights: [{ label: "Status LED", level: 1, leds: 1 }] });
   // No enclosure in the file: Assembled is hidden, Exploded lifts parts.
   await expect(page.getByRole("button", { name: "Assembled" })).toBeHidden();
+  const at = (ref: string) => page.evaluate((r) => (window as any).agoraBoard.partAt(r) as number[], ref);
+  const [u1, d1] = [await at("U1"), await at("D1")];
   await page.getByRole("button", { name: "Exploded" }).click();
   await expect.poll(async () => (await state()).lifted).toBe(1);
+  // Exploding fans parts out from the board centre as well as lifting them, so they stop stacking:
+  // U1 sits left of centre and D1 right of it, so they move apart sideways while both rise.
+  const [u1x, d1x] = [await at("U1"), await at("D1")];
+  expect(u1x[1]!).toBeGreaterThan(u1[1]!);
+  expect(u1x[0]!).toBeLessThan(u1[0]! - 0.02);
+  expect(d1x[0]!).toBeGreaterThan(d1[0]! + 0.02);
   await page.getByRole("button", { name: "Status LED on" }).click();
   await expect(page.getByRole("button", { name: "Status LED off" })).toHaveAttribute("aria-pressed", "false");
   await page.getByRole("button", { name: "Routing" }).click();
@@ -66,6 +76,18 @@ test("board file drives modes, lift, LEDs and sanitized routing from its manifes
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375);
   // On a phone the net list must stay wide enough to read the selected net, not collapse to its arrow.
   expect((await page.locator("#pcb-net").boundingBox())!.width).toBeGreaterThan(200);
+});
+test("spread 0 in the manifest keeps the old straight vertical lift", async ({ page }) => {
+  const { noGl } = await ready(page, "straight.glb");
+  if (noGl) return;
+  const at = () => page.evaluate(() => (window as any).agoraBoard.partAt("U1") as number[]);
+  const before = await at();
+  await page.getByRole("button", { name: "Exploded" }).click();
+  await expect.poll(async () => (await page.evaluate(() => (window as any).agoraBoard.state)).lifted).toBe(1);
+  const after = await at();
+  expect(after[0]!).toBeCloseTo(before[0]!, 5);
+  expect(after[2]!).toBeCloseTo(before[2]!, 5);
+  expect(after[1]!).toBeGreaterThan(before[1]!);
 });
 test("without WebGL 2 the viewer says so and keeps the download", async ({ page }) => {
   await page.addInitScript(() => {

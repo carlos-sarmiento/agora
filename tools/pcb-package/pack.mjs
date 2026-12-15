@@ -155,6 +155,12 @@ export async function pack(spec, {base = process.cwd(), out, compress = true, wa
         if (!(l.F >= 0 && l.F <= 3 && l.B >= 0 && l.B <= 3)) throw Error(label + ': lift must be a number or {F, B}, each 0..3 (fractions of the board size)');
         entry.lift = {F: l.F, B: l.B};
       }
+      if (b.spread !== undefined) {
+        // Outward spread when exploded: each part also moves away from the board centre by this multiple of
+        // its own offset. 0 is a straight vertical lift; the viewer default is 0.8.
+        if (!(typeof b.spread === 'number' && b.spread >= 0 && b.spread <= 3)) throw Error(label + ': spread must be a number 0..3');
+        entry.spread = b.spread;
+      }
       if (b.view !== undefined) {
         entry.view = {};
         for (const k of ['studio', 'exploded']) if (b.view[k] !== undefined) entry.view[k] = vec3(b.view[k], label + ' view.' + k);

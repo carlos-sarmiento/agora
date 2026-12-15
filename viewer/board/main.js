@@ -157,8 +157,13 @@ async function main() {
     // Lift: fractions of the board's longest side. Default clears the tallest part on each side.
     const tallest = list => Math.max(0, ...list.map(c => c.box.max.y - c.box.min.y));
     const lift = board.lift ?? {F: Math.min(.42, Math.max(.07, tallest(front) * 1.7)), B: Math.min(.42, Math.max(.07, tallest(rear) * 1.7))};
+    // Exploding spreads parts outward as well as up, like a radial exploded drawing: each part also moves
+    // away from the board centre by `spread` times its own offset, so parts stop stacking over each other
+    // and the board stays visible between them. Assembly is centred on the origin here.
+    const radial = Number.isFinite(board.spread) ? T.MathUtils.clamp(board.spread, 0, 3) : .8;
     for (const c of comps.values()) {
-      c.world = new V(0, c.side === 'F' ? lift.F : -lift.B, 0);
+      const at = c.box.getCenter(new V());
+      c.world = new V(at.x * radial, c.side === 'F' ? lift.F : -lift.B, at.z * radial);
       for (const node of c.nodes) parts3.push({node, base: node.position.clone(), local: toLocal(c.world, node.parent)});
     }
     const inComp = o => { for (; o && o !== asm; o = o.parent) if (o.userData.pcb_ref) return true; return false; };
@@ -187,6 +192,8 @@ async function main() {
       return {label: L.label, color, lit: [...lit.values()], glows, diffuser, diffuserColor: diffuser?.color.clone(), level: L.on === false ? 0 : 1, last: 1};
     });
 
+    const eye = board.view?.exploded ?? [1, .4, .6], back = new V(-eye[0], 0, -eye[2]);
+    if (back.lengthSq()) back.normalize();
     let parts = [];
     if (shell) {
       shell.traverse(o => { if (o.isMesh) o.castShadow = o.receiveShadow = true; });
@@ -196,6 +203,9 @@ async function main() {
         const world = new V(...delta).multiplyScalar(scale);
         // Shell layers move further out so they clear the lifted components on their side.
         if (world.y > 0) world.y += lift.F; else if (world.y < 0 && rear.length) world.y -= lift.B;
+        // Layers that rise also slide back, away from the exploded camera, so a lid no longer hides
+        // the board and the spread parts beneath it.
+        if (world.y > 0 && radial) world.addScaledVector(back, world.y * radial);
         return {node, label, world, local: toLocal(world, node.parent), base: node.position.clone(), box: new T.Box3().setFromObject(node, true)};
       });
     }
@@ -450,6 +460,8 @@ async function main() {
   window.agoraBoard = {
     select, mode, view, light: setLight, inspector, manifest,
     lift: v => { range.value = Math.round(v * 100); range.oninput(); },
+    // Where a part sits now, in board-normalised scene units (tests and scripted checks).
+    partAt: ref => { const c = active?.comps.get(ref); if (!c) return null; const b = new T.Box3(); c.nodes.forEach(n => b.expandByObject(n, true)); return b.getCenter(new V()).toArray(); },
     pick: ref => { const c = active.comps.get(ref); if (c) highlight(c.nodes, describe(c)); return !!c; },
     get state() {
       return {board: active?.board.id, mode: current, amount, lifted, components: active?.comps.size ?? 0, front: active?.front.length ?? 0,

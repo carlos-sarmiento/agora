@@ -81,6 +81,7 @@ workflow (`model/gltf-binary`, `kind: "auto"`).
 | `gerbers`            | Gerber + Excellon directory or zip with X2 net attributes (KiCad's default). Set `"routing": false` to skip routing.   |
 | `units`              | `m`, `mm` or `auto` (default). KiCad exports metres; many CAD and Blender pipelines use millimetres.                  |
 | `lift`               | How far top (F) and rear (B) parts move in lift/exploded views, as a fraction of the board's longest side. Optional.     |
+| `spread`             | How far parts also fan out sideways when exploded, as a multiple of their distance from the board centre. Default 0.8; 0 lifts straight up. |
 | `view`               | Optional camera directions for the studio and exploded views.                                                            |
 | `enclosure.model`    | GLB of the enclosure, in the same coordinate frame as the board model.                                                   |
 | `enclosure.layers`   | One entry per enclosure node to move when exploded: exact node `name`, `label`, `delta` in the enclosure's units.      |
@@ -115,7 +116,7 @@ Root `extras.agora_pcb`:
 ```
 { version: 1, generator, title, subtitle,
   boards: [{ id, label, short, units: "m", parts: [{ref, value, fp, side, x, y, rot, dnp?}],
-             missing: [ref], lift?: {F, B}, view?: {studio?, exploded?},
+             missing: [ref], lift?: {F, B}, spread?, view?: {studio?, exploded?},
              enclosure?: {label, layers: [{node, label, delta: [x, y, z] metres}]},
              lights?: [{label, color, refs, material?, diffuser?, on?}],
              routing?: {id, units: "mm", box, source, F, B, outline, edge, pth, npth, silkF, silkB, refs},

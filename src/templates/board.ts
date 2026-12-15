@@ -2,7 +2,7 @@ import type { ArtifactMeta } from "../types.js";
 import { esc, layout, metaBadges, humanSize } from "./layout.js";
 // /assets is cached for an hour: bump when board-viewer.js or .css changes so a
 // cached viewer never meets a board file format it cannot read.
-export const BOARD_VIEWER_ASSET_VERSION = "2026-12-15-2";
+export const BOARD_VIEWER_ASSET_VERSION = "2026-12-15-3";
 const views = [["studio", "Studio"], ["top", "Front"], ["bottom", "Back"], ["edge", "Edge"]] as const;
 /**
  * Viewer for .glb artifacts. Every GLB opens as an orbitable model; files made by
