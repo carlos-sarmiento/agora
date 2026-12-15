@@ -64,6 +64,8 @@ test("board file drives modes, lift, LEDs and sanitized routing from its manifes
   expect(page.url()).toContain("mode=routing");
   await page.setViewportSize({ width: 375, height: 812 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375);
+  // On a phone the net list must stay wide enough to read the selected net, not collapse to its arrow.
+  expect((await page.locator("#pcb-net").boundingBox())!.width).toBeGreaterThan(200);
 });
 test("without WebGL 2 the viewer says so and keeps the download", async ({ page }) => {
   await page.addInitScript(() => {
