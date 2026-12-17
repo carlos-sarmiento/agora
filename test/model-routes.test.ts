@@ -25,7 +25,7 @@ function app(protectedBrowser = false) {
     git: { remote: "", branch: "master", ssh_key_path: "" },
     agents: [{ name: "test", token: "test-token-123456789" }],
     ...(protectedBrowser
-      ? { browser: { issuer: "https://id.example.test", trusted_proxy_ips: ["127.0.0.1"], allowed_groups: ["admins"] } }
+      ? { browser: { trusted_proxy_ips: ["127.0.0.1"], allowed_groups: ["admins"] } }
       : {}),
   };
   return buildApp({

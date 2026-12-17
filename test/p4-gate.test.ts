@@ -1,11 +1,12 @@
-// P4 gate (plan §8 P4 part a) — rendering, templates, dashboard, viewers.
+// Rendering gate — rendering, templates, dashboard, viewers (the vitest half;
+// scripts/gate-p4.sh curls the live pages).
 //
 // Publishes are driven through store.publish directly (a Store built WITH the
-// boot renderer); GET pages are driven through app.request() in-process (D44a —
-// pure web routes need no live socket). The renderer singleton is built once
+// boot renderer); GET pages are driven through app.request() in-process (pure
+// web routes need no live socket). The renderer singleton is built once
 // (createHighlighter is slow) and shared across the whole suite.
 //
-// Asserts (P4 a): rendered kitchen-sink contains --shiki-dark vars, anchor
+// Asserts: rendered kitchen-sink contains --shiki-dark vars, anchor
 // ids, footnote backrefs, task checkboxes, 5 callout-* classes, <pre
 // class="mermaid">, zork fence as plain text; injection escaped (no live
 // <script>); TOC present for kitchen-sink (.toc.json + <nav class="toc">),
@@ -34,8 +35,8 @@ const FIX = join(import.meta.dirname, 'fixtures', 'md');
 let renderer: Renderer;
 
 beforeAll(async () => {
-  // Regenerate the buildable/harvested fixtures (gitignored, like P3's zips).
-  execFileSync('npx', ['tsx', join(import.meta.dirname, '..', 'scripts', 'make-p4-fixtures.ts')], {
+  // Regenerate the built fixtures (gitignored, like the bundle zips).
+  execFileSync('pnpm', ['exec', 'tsx', join(import.meta.dirname, '..', 'scripts', 'make-p4-fixtures.ts')], {
     stdio: ['ignore', 'ignore', 'inherit'],
   });
   renderer = await createRenderer();
@@ -141,6 +142,30 @@ describe('P4 gate — markdown rendering', () => {
       expect(body).toContain('<pre class="mermaid"');
       // unknown fence language falls back to plain text.
       expect(body).toContain('language-text');
+    } finally {
+      await teardown(ctx);
+    }
+  });
+
+  it('design doc: renders a realistic document with TOC, table, code, diagram, footnote and tasks', async () => {
+    const ctx = await boot();
+    try {
+      const src = await readFile(join(FIX, 'design-doc.md'), 'utf8');
+      await publishText(ctx, 'design-doc.md', src);
+      const { status, body } = await getText(ctx, '/p4/design-doc.md');
+      expect(status).toBe(200);
+      const navStart = body.indexOf('<nav class="toc"');
+      expect(navStart).toBeGreaterThanOrEqual(0);
+      const nav = body.slice(navStart, body.indexOf('</nav>', navStart));
+      for (const heading of ['Goals', 'Architecture', 'Storage layout', 'Decisions', 'Open questions']) {
+        expect(nav).toContain(`>${heading}</a>`);
+      }
+      expect(body).toContain('<table');
+      expect(body).toContain('--shiki-dark');
+      expect(body).toContain('<pre class="mermaid"');
+      expect(body).toContain('footnote-backref');
+      expect(body).toContain('callout callout-note');
+      expect(body).toContain('type="checkbox"');
     } finally {
       await teardown(ctx);
     }

@@ -1,0 +1,12 @@
+title = "agora gitleaks configuration"
+
+[extend]
+useDefault = true
+
+# Reviewed synthetic test fixtures: fake legacy secrets and hex keys that test
+# configuration parsing. Nothing else is allowed.
+[allowlist]
+description = "Reviewed synthetic test fixtures"
+paths = [
+  '''(^|/)test/config\.test\.ts$''',
+]

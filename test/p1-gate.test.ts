@@ -1,4 +1,5 @@
-// P1 gate (plan §8 P1) — nine cases (a)–(i) plus edge coverage.
+// Store + gitops gate — publish, overwrite, expiry, push and recovery: nine
+// cases (a)–(i) plus edge coverage.
 // Real temp git repos, real bare file:// remotes, no mocking.
 
 import { describe, it, expect, afterEach, vi } from 'vitest';
@@ -165,7 +166,7 @@ describe('(c) overwrite', () => {
     expect(second.size_bytes).toBe(4);
 
     expect(readFileSync(join(h.repoDir, 'p/a.txt'), 'utf8')).toBe('two!');
-    expect(existsSync(cacheFile)).toBe(false); // D57
+    expect(existsSync(cacheFile)).toBe(false); // cache entry removed with the artifact
     expect(h.lastCommitMessage()).toBe('update: p/a.txt by agent-2');
   });
 });
@@ -362,7 +363,7 @@ describe('(h) push retry', () => {
   }, 70_000);
 });
 
-describe('(i) expired-but-unswept name is free (5.4)', () => {
+describe('(i) expired-but-unswept name is free', () => {
   it('republishes without overwrite; created_at is fresh, not preserved', async () => {
     h = await makeHarness();
     const first = await h.store.publish(
@@ -370,7 +371,7 @@ describe('(i) expired-but-unswept name is free (5.4)', () => {
       'agent-1',
     );
     h.advance(2 * DAY);
-    expect(h.store.get('p', 'a.txt')).toBeUndefined(); // D54
+    expect(h.store.get('p', 'a.txt')).toBeUndefined(); // dropped from the index
 
     const second = await h.store.publish(
       { project: 'p', name: 'a.txt', content: Buffer.from('two'), description: 'second', ttl_days: 7 },
@@ -386,7 +387,7 @@ describe('(i) expired-but-unswept name is free (5.4)', () => {
 });
 
 describe('supporting behaviors', () => {
-  it('update_expiry rewrites the sidecar, commits per D32, updates the index', async () => {
+  it('update_expiry rewrites the sidecar, commits once, updates the index', async () => {
     h = await makeHarness();
     await h.store.publish(
       { project: 'p', name: 'a.txt', content: Buffer.from('one'), description: 'd', ttl_days: 7 },

@@ -1,9 +1,9 @@
 // Markdown + code rendering.
 //
 // One Shiki highlighter singleton built at boot with the pinned dual
-// themes and language list. markdown-it pipeline order is EXACTLY §5.7 (gotcha
-// 6/7). renderMarkdown returns {bodyHtml, toc}; the caller writes the cache
-// files. Code-viewer rendering goes through `highlighter.codeToHtml`
+// themes and language list. The markdown-it plugin order in createRenderer is
+// load-bearing (see the comment there). renderMarkdown returns
+// {bodyHtml, toc}; the caller writes the cache files. Code-viewer rendering goes through `highlighter.codeToHtml`
 // DIRECTLY — never md.render, so content containing
 // triple backticks renders verbatim.
 
@@ -32,7 +32,7 @@ const LANGS = [
   'scss', 'markdown', 'diff', 'docker', 'xml', 'ini',
 ] as const;
 
-/** rev-3: markdown above this size is never rendered (Shiki would stall). */
+/** Markdown above this size is never rendered (Shiki would stall). */
 export const MAX_RENDER_BYTES = 10 * 1024 * 1024;
 
 /** One TOC entry: h1–h3 headings, anchor id, plain text. */
@@ -235,7 +235,10 @@ export async function createRenderer(): Promise<Renderer> {
   const loaded = new Set(highlighter.getLoadedLanguages());
 
   const md = new MarkdownIt({ html: false, linkify: true, typographer: true });
-  // Pipeline order is §5.7 EXACTLY — do not reorder.
+  // Pipeline order matters — do not reorder: Shiki highlighting first, then
+  // anchors, footnotes, task lists and callouts; the mermaid fence interceptor
+  // must wrap the fence renderer after everything else, and the source-line
+  // plugin wraps that final fence renderer.
   md.use(
     fromHighlighter(highlighter, {
       themes: { light: 'vitesse-light', dark: 'vitesse-dark' },
@@ -265,7 +268,7 @@ export async function createRenderer(): Promise<Renderer> {
 
   function renderCode(source: string, name: string): string {
     // direct codeToHtml with lang = the file extension if it is a
-    // loaded grammar, else 'text' (gotcha 19 — never a synthetic markdown fence,
+    // loaded grammar, else 'text' (never a synthetic markdown fence,
     // so content containing ``` renders verbatim).
     const ext = extOf(name);
     // 'text' is Shiki's always-available plain grammar; the bundled-lang
@@ -279,9 +282,9 @@ export async function createRenderer(): Promise<Renderer> {
 }
 
 /**
- * D51 TOC extraction from parsed tokens: h1–h3 headings, ids assigned by the
- * anchor plugin (verified present on `heading_open` token attrs at P4 capture
- * ii), plain text from the following inline token. Fewer than 3 ⇒ null.
+ * TOC extraction from parsed tokens: h1–h3 headings, ids assigned by the
+ * anchor plugin (present on `heading_open` token attrs after parse),
+ * plain text from the following inline token. Fewer than 3 ⇒ null.
  */
 function extractToc(tokens: ReturnType<MarkdownIt['parse']>): TocEntry[] | null {
   const entries: TocEntry[] = [];

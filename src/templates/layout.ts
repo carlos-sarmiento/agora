@@ -33,7 +33,7 @@ export function humanSize(bytes: number): string {
 
 /**
  * Humanized "expires in" string relative to `now`. Past ⇒ "expired". The
- * badge's red/muted class is decided by the caller (< 24 h ⇒ red, §6/D37).
+ * badge's red/muted class is decided by the caller (< 24 h ⇒ red).
  */
 export function humanExpiresIn(expiresAtIso: string, now: number): string {
   const ms = Date.parse(expiresAtIso) - now;
@@ -46,7 +46,7 @@ export function humanExpiresIn(expiresAtIso: string, now: number): string {
   return `${days}d`;
 }
 
-/** True when the artifact expires within 24 h (§6: red pill). */
+/** True when the artifact expires within 24 h (shown as a red pill). */
 export function expiresSoon(expiresAtIso: string, now: number): boolean {
   const ms = Date.parse(expiresAtIso) - now;
   return ms > 0 && ms < 24 * 60 * 60 * 1000;
@@ -79,7 +79,7 @@ export interface LayoutOptions {
   title: string;
   /** Extra markup for the header bar's right side (buttons, badges). */
   headerRight?: string;
-  /** Extra `<head>` content (e.g. the mermaid module script include, D18). */
+  /** Extra `<head>` content (e.g. the mermaid module script include). */
   headExtra?: string;
   /** The `<body>` inner HTML. */
   body: string;

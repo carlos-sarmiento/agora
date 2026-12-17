@@ -3,7 +3,7 @@
 
 export type { Config, Agent } from './config.js';
 
-/** Stored artifact kind (exhaustive, §5.3 / D21). */
+/** Stored artifact kind (exhaustive). */
 export type ArtifactKind = 'markdown' | 'file' | 'bundle' | 'static_site';
 
 /**
@@ -44,7 +44,7 @@ export interface ArtifactMeta {
   kind: ArtifactKind;
   /** 1–500 chars. */
   description: string;
-  /** = token identity, server-derived (§3a). */
+  /** = token identity, server-derived (never client-supplied). */
   agent: string;
   /** content type; static sites use `text/html; charset=utf-8`. */
   content_type: string;

@@ -1,4 +1,4 @@
-// The forward-auth gateway human identity contract: a real Agora HTTP listener on
+// Forward-auth gateway human identity: a real Agora HTTP listener on
 // 127.0.0.1 with synthetic identities (no production credentials or data).
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { request as httpRequest, type OutgoingHttpHeaders } from 'node:http';
@@ -13,24 +13,12 @@ import { displayName, parseGroups } from '../src/human-auth.js';
 import { CSRF_TTL_MS, CsrfTokens } from '../src/csrf.js';
 import { startBundleFixture } from './bundle-fixture.js';
 
-const ISSUER = 'https://id.example.test';
 const SUBJECT = '00000000-0000-4000-8000-000000000001';
 const TOKEN = 'a-test-token-12345678';
 
-/** What the forward-auth gateway sends for an agent's isolated browser holding a domain grant. */
-function agent(overrides: Record<string, string | string[] | undefined> = {}): OutgoingHttpHeaders {
-  return human({
-    'remote-kind': 'agent', 'remote-issuer': 'nebartva', 'remote-user': 'helper',
-    'remote-session': 'synthetic-agent-session', 'remote-groups': 'admins', ...overrides,
-  });
-}
-
 function human(overrides: Record<string, string | string[] | undefined> = {}): OutgoingHttpHeaders {
   const headers: Record<string, string | string[] | undefined> = {
-    'remote-kind': 'human',
-    'remote-issuer': ISSUER,
     'remote-user': SUBJECT,
-    'remote-session': 'synthetic-session-fingerprint',
     'remote-groups': 'admins,editors',
     ...overrides,
   };
@@ -52,45 +40,60 @@ function send(port: number, path: string, headers: OutgoingHttpHeaders, host = `
   });
 }
 
-describe('Remote-Groups parsing', () => {
+describe('groups header parsing', () => {
   const raw = (...values: string[]) => values.flatMap((value) => ['Remote-Groups', value]);
-  it('accepts a single well-formed list and an empty value', () => {
+  it('accepts a single list, trims entries, drops repeats, and treats blank as empty', () => {
     expect(parseGroups(raw('admins,editors'))).toEqual(['admins', 'editors']);
     expect(parseGroups(raw('zeta,alpha'))).toEqual(['zeta', 'alpha']);
     expect(parseGroups(raw('a.b_c:d-e'))).toEqual(['a.b_c:d-e']);
+    expect(parseGroups(raw('admins, ops'))).toEqual(['admins', 'ops']);
+    expect(parseGroups(raw('admins,admins'))).toEqual(['admins']);
     expect(parseGroups(raw(''))).toEqual([]);
+    expect(parseGroups(raw('  '))).toEqual([]);
     expect(parseGroups(raw(Array.from({ length: 32 }, (_, i) => `g${i}`).join(',')))).toHaveLength(32);
+  });
+  it('reads a configured header name and separator', () => {
+    expect(parseGroups(['X-Groups', 'admins|ops'], 'x-groups', '|')).toEqual(['admins', 'ops']);
+    expect(parseGroups(['X-Groups', 'admins ops'], 'X-Groups', ' ')).toEqual(['admins', 'ops']);
+    expect(parseGroups(['X-Groups', 'admins;ops'], 'X-Groups', ';')).toEqual(['admins', 'ops']);
+    // The default name is not read when another is configured.
+    expect(parseGroups(raw('admins'), 'X-Groups', ',')).toBeUndefined();
   });
   it.each([
     ['missing', []],
     ['repeated', raw('admins', 'admins')],
     ['an empty entry', raw('admins,')],
     ['a leading empty entry', raw(',admins')],
-    ['untrimmed whitespace', raw('admins, ops')],
-    ['a repeated name', raw('admins,admins')],
     ['a name outside the grammar', raw('admins,ops/team')],
     ['a name over 64 characters', raw('a'.repeat(65))],
     ['more than 32 names', raw(Array.from({ length: 33 }, (_, i) => `g${i}`).join(','))],
+    ['over 4096 bytes', raw('a'.repeat(4097))],
   ])('rejects %s', (_label, headers) => {
     expect(parseGroups(headers as string[])).toBeUndefined();
   });
 });
 
-describe('Remote-Name decoding', () => {
+describe('display name decoding', () => {
   const raw = (...values: string[]) => values.flatMap((value) => ['Remote-Name', value]);
-  it('strictly percent-decodes UTF-8 and keeps + literal', () => {
+  // Node hands header bytes over as latin1, one character per byte.
+  const wire = (text: string) => Buffer.from(text, 'utf8').toString('latin1');
+  it('accepts plain UTF-8 and percent-decodes only when % is present', () => {
+    expect(displayName(raw(wire('José Q.')))).toBe('José Q.');
+    expect(displayName(raw('Ann Bob'))).toBe('Ann Bob');
     expect(displayName(raw('Jos%C3%A9%20Q.'))).toBe('José Q.');
     expect(displayName(raw('a+b'))).toBe('a+b');
+    // A value that does not decode is shown as sent.
+    expect(displayName(raw('100%'))).toBe('100%');
+    expect(displayName(['X-Display', 'Ann'], 'x-display')).toBe('Ann');
   });
   it.each([
     ['absent', []],
     ['repeated', raw('Ann', 'Bob')],
     ['over 256 bytes', raw('a'.repeat(257))],
-    ['badly encoded', raw('Ann%2')],
-    ['a stray percent', raw('100%')],
-    ['invalid UTF-8', raw('%C3%28')],
-    ['a control character', raw('Ann%0ABob')],
-    ['raw spaces', raw('Ann Bob')],
+    ['invalid UTF-8', raw('\xc3\x28')],
+    ['a percent-encoded control character', raw('Ann%0ABob')],
+    ['a format character', raw(wire('Ann\u202eBob'))],
+    ['padding', raw(' Ann')],
     ['empty', raw('')],
   ])('treats %s as absent', (_label, headers) => {
     expect(displayName(headers as string[])).toBeUndefined();
@@ -118,7 +121,7 @@ describe('gateway human admission', () => {
       allowed_extensions: [...DEFAULT_ALLOWED_EXTENSIONS],
       git: { remote: '', branch: 'master', ssh_key_path: '' },
       agents: [{ name: 'test', token: TOKEN }],
-      browser: { issuer: ISSUER, trusted_proxy_ips: ['127.0.0.1'], allowed_groups: ['admins'] },
+      browser: { trusted_proxy_ips: ['127.0.0.1'], allowed_groups: ['admins'] },
     };
     built = buildApp({
       config, store: h.store, gitops: h.gitops,
@@ -168,25 +171,32 @@ describe('gateway human admission', () => {
   });
 
   it.each([
-    ['missing Remote-Groups', { 'remote-groups': undefined }],
-    ['duplicate Remote-Groups', { 'remote-groups': ['admins', 'admins'] }],
-    ['malformed Remote-Groups', { 'remote-groups': 'admins, ops' }],
-    ['an empty Remote-Groups entry', { 'remote-groups': 'admins,' }],
-    ['a repeated group', { 'remote-groups': 'admins,admins' }],
+    ['a missing groups header', { 'remote-groups': undefined }],
+    ['a duplicate groups header', { 'remote-groups': ['admins', 'admins'] }],
+    ['a malformed group', { 'remote-groups': 'admins,ops/team' }],
+    ['an empty group entry', { 'remote-groups': 'admins,' }],
     ['too many groups', { 'remote-groups': ['admins', ...Array.from({ length: 32 }, (_, i) => `g${i}`)].join(',') }],
-    ['the wrong kind', { 'remote-kind': 'agent' }],
-    ['a missing kind', { 'remote-kind': undefined }],
-    ['the wrong issuer', { 'remote-issuer': 'https://id.evil.test' }],
-    ['a duplicate issuer', { 'remote-issuer': [ISSUER, ISSUER] }],
-    ['a missing subject', { 'remote-user': undefined }],
-    ['an empty subject', { 'remote-user': '' }],
-    ['a duplicate subject', { 'remote-user': [SUBJECT, 'other'] }],
-    ['a missing session', { 'remote-session': undefined }],
-    ['an empty session', { 'remote-session': '' }],
+    ['a missing user', { 'remote-user': undefined }],
+    ['an empty user', { 'remote-user': '' }],
+    ['a user with spaces', { 'remote-user': 'two words' }],
+    ['a duplicate user', { 'remote-user': [SUBJECT, 'other'] }],
   ])('rejects %s with 401 authentication_required', async (_label, overrides) => {
     const response = await send(port, '/home/note.txt', human(overrides));
     expect(response.status).toBe(401);
     expect(JSON.parse(response.body)).toEqual({ error: 'authentication_required' });
+  });
+
+  it('reads configured header names, separator, and disabled optional headers', async () => {
+    config.browser!.headers = { user: 'X-User', groups: 'X-Groups', name: 'none', email: 'none', group_separator: '|' };
+    // The defaults are no longer read.
+    expect((await send(port, '/home/note.txt', human())).status).toBe(401);
+    const custom = { 'x-user': 'alex', 'x-groups': 'users|admins', 'remote-name': 'Ignored' };
+    expect((await send(port, '/home/note.txt', custom)).status).toBe(200);
+    expect((await send(port, '/home/note.txt', { ...custom, 'x-groups': 'users,admins' })).status).toBe(401);
+    const response = await write({ ...custom, 'x-csrf-token': await csrfToken(custom) });
+    expect(response.status).toBe(200);
+    // name: none, so the display-name header is ignored.
+    expect(h.lastCommitMessage()).toBe('organize: by human:alex');
   });
 
   it('no longer accepts the retired X-Forwarded-User header', async () => {
@@ -338,7 +348,7 @@ describe('gateway human admission', () => {
   });
 
   it('distrusts identity headers on paths that decode to a machine route', async () => {
-    // The proxy may route these around the forward-auth gateway, leaving client Remote-* in place.
+    // The proxy may route these around the forward-auth gateway, leaving client identity headers in place.
     for (const path of ['/mcp%2Ftransfers%2Fx', '/.well-known%2Fopenapi.json', '/%6Dcp%2Ftransfers%2F/home/note.txt']) {
       const response = await send(port, path, human());
       expect(response.status, path).toBe(401);
@@ -378,65 +388,7 @@ describe('gateway human admission', () => {
     expect(message).not.toContain('unverified@example.test');
   });
 
-  describe('agent browser with a Nebartva domain grant', () => {
-    it('may read pages, artifacts and the library', async () => {
-      const note = await send(port, '/home/note.txt', agent());
-      expect(note.status).toBe(200);
-      expect(note.headers['cache-control']).toBe('private, no-store');
-      expect((await send(port, '/library', agent())).status).toBe(200);
-      expect((await send(port, '/home/note.txt', agent(), `127.0.0.1:${port}`, 'HEAD')).status).toBe(200);
-    });
-
-    it('never writes and never gets a CSRF token', async () => {
-      const before = h.repoRev();
-      const response = await write(agent());
-      expect(response.status).toBe(403);
-      expect(JSON.parse(response.body)).toEqual({ error: 'agent_read_only' });
-      // Even a token minted for a human session does not let an agent write.
-      expect((await write(agent({ 'x-csrf-token': await csrfToken() }))).status).toBe(403);
-      expect(h.repoRev()).toBe(before);
-      expect((await send(port, '/api/csrf', agent())).status).toBe(403);
-    });
-
-    it.each([
-      ['the human issuer', { 'remote-issuer': ISSUER }],
-      ['another issuer', { 'remote-issuer': 'https://nebartva.evil.test' }],
-      ['a missing subject', { 'remote-user': undefined }],
-      ['a subject outside the agent id grammar', { 'remote-user': 'Helper Agent' }],
-      ['a duplicate subject', { 'remote-user': ['helper', 'scout'] }],
-      ['a missing session', { 'remote-session': undefined }],
-      ['missing Remote-Groups', { 'remote-groups': undefined }],
-      ['a duplicate kind', { 'remote-kind': ['agent', 'agent'] }],
-    ])('rejects %s with 401 authentication_required', async (_label, overrides) => {
-      const response = await send(port, '/home/note.txt', agent(overrides));
-      expect(response.status).toBe(401);
-      expect(JSON.parse(response.body)).toEqual({ error: 'authentication_required' });
-    });
-
-    it('applies allowed_groups like a human', async () => {
-      const response = await send(port, '/home/note.txt', agent({ 'remote-groups': 'users' }));
-      expect(response.status).toBe(403);
-      expect(JSON.parse(response.body)).toEqual({ error: 'group_not_allowed' });
-    });
-
-    it('admits a granted agent over an alias Host, and refuses an untrusted peer', async () => {
-      // Host is not an identity check for an agent browser either.
-      expect((await send(port, '/home/note.txt', agent(), 'other.test')).status).toBe(200);
-      expect((await send(port, '/library', agent(), 'agora.internal')).status).toBe(200);
-      // The peer check still decides: the same headers from another socket are
-      // refused, with Agora's own Host or without it.
-      config.browser!.trusted_proxy_ips = ['192.0.2.1'];
-      expect((await send(port, '/home/note.txt', agent())).status).toBe(401);
-      expect((await send(port, '/home/note.txt', agent(), `127.0.0.1:${port}`)).status).toBe(401);
-      expect((await send(port, '/home/note.txt', agent(), 'other.test')).status).toBe(401);
-    });
-
-    it('distrusts agent headers on paths that decode to a machine route', async () => {
-      expect((await send(port, '/mcp%2Ftransfers%2Fx', agent())).status).toBe(401);
-    });
-  });
-
-  describe('session-bound CSRF tokens', () => {
+  describe('origin- and user-bound CSRF tokens', () => {
     const forbiddenWrite = async (headers: OutgoingHttpHeaders, error = 'csrf_token_invalid',
       host = `127.0.0.1:${port}`) => {
       const before = h.repoRev();
@@ -456,7 +408,7 @@ describe('gateway human admission', () => {
       expect(body.csrf_token).toMatch(/^[0-9]+\.[A-Za-z0-9_-]{43}$/);
     });
 
-    it('accepts a token for the same session and rejects a missing or tampered one', async () => {
+    it('accepts a token for the same user and rejects a missing or tampered one', async () => {
       const token = await csrfToken();
       await forbiddenWrite(human());
       await forbiddenWrite(human({ 'x-csrf-token': '' }));
@@ -466,13 +418,12 @@ describe('gateway human admission', () => {
       await forbiddenWrite(human({ 'x-csrf-token': token.split('.')[0] + '.' + flipped }));
       await forbiddenWrite(human({ 'x-csrf-token': `${Number(token.split('.')[0]) + 60}.${mac}` }));
       expect((await write(human({ 'x-csrf-token': token }))).status).toBe(200);
-      // A token stays valid for further writes in the same session until it expires.
+      // A token stays valid for further writes by the same user until it expires.
       expect((await write(human({ 'x-csrf-token': token }), 'second')).status).toBe(200);
     });
 
-    it('rejects tokens from another login session, human, or origin', async () => {
+    it('rejects tokens from another human or origin', async () => {
       const token = await csrfToken();
-      await forbiddenWrite(human({ 'remote-session': 'another-session', 'x-csrf-token': token }));
       await forbiddenWrite(human({ 'remote-user': '11111111-2222-4333-8444-555555555555', 'x-csrf-token': token }));
       // The same listener reached as a different Agora origin.
       config.public_origin = `http://localhost:${port}`;
@@ -597,17 +548,15 @@ describe('single HTML files on the content hostname', () => {
 });
 
 describe('CSRF token binding', () => {
-  const binding = { origin: 'https://agora.example.test', issuer: ISSUER, subject: SUBJECT, session: 's1' };
-  it('verifies only the exact origin, issuer, subject and session it was issued for', () => {
+  const binding = { origin: 'https://agora.example.test', subject: SUBJECT };
+  it('verifies only the exact origin and subject it was issued for', () => {
     let now = 1_800_000_000_000;
     const tokens = new CsrfTokens(() => now);
     const { token, expiresAt } = tokens.issue(binding);
     expect(expiresAt).toBe(now + CSRF_TTL_MS);
     expect(tokens.verify(token, binding)).toBe(true);
     expect(tokens.verify(token, { ...binding, origin: 'https://sites.example.test' })).toBe(false);
-    expect(tokens.verify(token, { ...binding, issuer: 'https://id.evil.test' })).toBe(false);
     expect(tokens.verify(token, { ...binding, subject: 'other' })).toBe(false);
-    expect(tokens.verify(token, { ...binding, session: 's2' })).toBe(false);
     expect(tokens.verify(undefined, binding)).toBe(false);
     expect(tokens.verify(token + '=', binding)).toBe(false);
     expect(new CsrfTokens(() => now).verify(token, binding)).toBe(false);

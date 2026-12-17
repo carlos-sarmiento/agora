@@ -1,4 +1,4 @@
-// POST /mcp bridge (§5.8, rev-3-corrected). Stateless streamable-HTTP: fresh
+// POST /mcp bridge. Stateless streamable-HTTP: fresh
 // McpServer + transport per POST, enableJsonResponse. The SDK writes
 // the response directly to the Node `outgoing` object, so we return
 // RESPONSE_ALREADY_SENT. GET/DELETE ⇒ 405 JSON-RPC.
@@ -64,7 +64,7 @@ export function registerMcpRoutes(
   expectedOrigin: () => string,
 ): void {
   app.post('/mcp', mcpOriginGuard(expectedOrigin), bodyLimit({ maxSize: 16 * 1024 * 1024 }), bearerAuth, async (c) => {
-    const { incoming, outgoing } = c.env; // R7
+    const { incoming, outgoing } = c.env; // Node request/response, not the Hono wrapper
     let body: unknown;
     try {
       body = await c.req.json(); // parse BEFORE handleRequest
@@ -87,7 +87,7 @@ export function registerMcpRoutes(
     });
     await server.connect(transport);
     await transport.handleRequest(incoming, outgoing, body);
-    return RESPONSE_ALREADY_SENT; // R7 — mandatory
+    return RESPONSE_ALREADY_SENT; // the transport wrote the response; mandatory
   });
 
   app.get('/mcp', (c) => c.json(methodNotAllowed, 405));

@@ -29,11 +29,11 @@ Clicking a rendered mermaid diagram (or its Expand button) opens it fullscreen
 with zoom (buttons, scroll wheel, pinch, double-click, `+`/`-`) and pan (drag,
 arrow keys); `0` fits it to the screen and `1` shows it at actual size.
 
-Production human access uses the forward-auth gateway's OIDC session through
-the reverse proxy, admitting members of the configured OIDC groups. Agent MCP,
-uploads, and authenticated artifact downloads retain bearer access. Local
-instances without `browser` retain unauthenticated viewing and disable browser
-mutation controls.
+Human access goes through a forward-auth gateway in front of Agora, admitting
+members of the configured groups (see [Human authentication](#human-authentication)).
+Agent MCP, uploads, and authenticated artifact downloads use bearer tokens or
+Nebartva attestations. Local instances without `browser` allow unauthenticated
+viewing and disable browser mutation controls.
 
 Versions use CalVer: `YYYY.M.D` in `package.json`, with `-N` for additional
 same-day releases. Git tags use zero-padded `vYYYY.MM.DD` and a `.N` suffix.
@@ -92,7 +92,7 @@ file, not a code change or deploy. Routing markup from the file is rebuilt
 from an allow-list of SVG geometry elements, never assigned as HTML. The
 manifest is versioned; the viewer refuses formats it does not know and keeps
 the download available. `viewer/board` is bundled into
-`public/board-viewer.js` by `npm run build` (also run by `test:browser` and the
+`public/board-viewer.js` by `pnpm run build` (also run by `test:browser` and the
 Docker build); bump `BOARD_VIEWER_ASSET_VERSION` in `src/templates/board.ts`
 when the viewer changes.
 
@@ -103,50 +103,49 @@ when the viewer changes.
 
 ## Quick start (Docker)
 
+Agora reads one YAML file at `$AGORA_CONFIG` (default
+`/run/agora/config.yaml`). Mount it directly, or let the bundled
+[`kalip-init`](https://github.com/carlos-sarmiento/kalip) download it at
+startup.
+
 ```bash
-# 1. Set KALIP_CONFIG_URL to the rendered Agora YAML endpoint and
-# KALIP_TOKEN_FILE to an existing private bootstrap credential file.
 mkdir -p data
+cp config.example.yaml agora.yaml
+chmod 600 agora.yaml
+# Edit public_origin and agent credentials.
 
-# 2. Build and run.
-docker build -t artifacts .
-docker run -d --name artifacts --user "$(id -u):$(id -g)" \
+docker build -t agora .        # or: docker pull ghcr.io/carlos-sarmiento/agora:latest
+docker run -d --name agora --user 10001:10001 \
   -p 8700:8700 -v "$PWD/data:/data" \
-  -v "$KALIP_TOKEN_FILE:/run/secrets/kalip-token:ro" \
-  -e KALIP_INIT_URL="$KALIP_CONFIG_URL" \
-  -e KALIP_INIT_DESTINATION=/run/agora/config.yaml \
-  -e KALIP_INIT_TOKEN_FILE=/run/secrets/kalip-token artifacts
-
-# or with compose:
-cp docker-compose.example.yaml docker-compose.yaml
-export AGORA_UID="$(id -u)" AGORA_GID="$(id -g)"
-docker compose up -d
+  -v "$PWD/agora.yaml:/run/agora/config.yaml:ro" \
+  agora
 ```
 
-The container runs Kalip-init before starting Agora and exits if configuration
-cannot be downloaded. It installs `/run/agora/config.yaml` with mode `0600`.
-Production uses a private tmpfs for `/run/agora`; `/data` retains the git repo,
-render cache, staging area, and optional Git deploy key. Existing artifacts are
-preserved and their in-memory index is rebuilt from sidecars on boot.
+The image runs as `10001:10001` by default and works with any `--user` that can
+write `/data`. `/data` keeps the git repository, render cache, staging area
+and an optional Git deploy key. Existing artifacts are preserved and their
+in-memory index is rebuilt from sidecars on boot.
 
-Production settings live in the deployment's configuration repository, with credentials
-in its adjacent SOPS overlay. Ansible manages the container and Kalip bootstrap
-credential. Existing bearer identities, Nebartva grants, and artifact retention
-settings are preserved. Publish the native config and configure Kalip access
-before rolling out the new container through Ansible.
+To fetch the configuration from a [Kalip](https://github.com/carlos-sarmiento/kalip)
+server instead, set `KALIP_INIT_URL`, `KALIP_INIT_DESTINATION=/run/agora/config.yaml`
+and `KALIP_INIT_TOKEN_FILE`, and mount a private tmpfs at `/run/agora`.
+The container then installs the file with mode `0600` before starting Agora and
+exits if it cannot be downloaded. Without those variables, `kalip-init` does
+nothing and the mounted file is used. [`docker-compose.example.yaml`](docker-compose.example.yaml)
+shows both.
 
 ## Quick start (local)
 
 ```bash
-npm ci
-npm run build
+pnpm install
+pnpm run build
 mkdir -p data/config
 cp config.example.yaml data/config/agora.yaml
 chmod 600 data/config/agora.yaml
 # Edit public_origin and agent credentials before starting.
-AGORA_CONFIG=./data/config/agora.yaml npm start
+AGORA_CONFIG=./data/config/agora.yaml pnpm start
 # or, for development with reload:
-AGORA_CONFIG=./data/config/agora.yaml npm run dev
+AGORA_CONFIG=./data/config/agora.yaml pnpm run dev
 ```
 
 ## Configuration
@@ -225,17 +224,17 @@ apply to all five operations.
 Persist `${data_dir}/file-transfers` and `${data_dir}/domain-transfers` alongside
 the existing data directory. These private directories are owned by the runtime
 UID with mode 0700; staged bytes and metadata are 0600. Only one process may own
-a staging store. File limits come from `max_upload_mb`. The npm lock pins the
-published SDK's registry archive and integrity; it contains no local paths or
-registry credentials.
+a staging store. File limits come from `max_upload_mb`. The pnpm lockfile pins
+the published SDK's registry archive and integrity; it contains no local paths
+or registry credentials.
 
-Production acceptance must exercise local-signing and Ilekun-token clients
-against the deployed HTTPS origin: discover the extension, prepare/upload and
+To check a deployment end to end, use a Nebartva client against the deployed
+HTTPS origin: discover the extension, prepare/upload and
 publish a disposable artifact, download and compare its bytes/hash, reject a
 changed target and another session, then release staging. Cover gallery create
 and add as their distinct operations, and reject mixed credentials and the
-retired `/upload` endpoint. Local fixtures and synthetic authority checks are
-validation; they do not establish production authorization or transfer success.
+retired `/upload` endpoint. Local fixtures and synthetic authority checks do
+not prove that a deployment's authorization or transfers work.
 
 ## Using it from Claude Code
 
@@ -316,11 +315,10 @@ Set `sites_public_origin` (Agora's second own origin, the static-site
 content host) to a dedicated HTTP(S) origin, for example
 `https://sites.example.com`. Route that hostname to the same Agora
 backend, preserving the original `Host` header. When `browser` is enabled,
-enforce the forward-auth gateway's OIDC session on **both** hostnames through the trusted
-proxy. Prefer host-only authentication cookies; existing domain-wide SSO
-cookies must be HttpOnly and Secure, never readable by uploaded JavaScript.
-Production uses `sites.example.com` behind `forward-auth-oidc`, with the
-same group admission as the library. A separate registrable
+put the forward-auth gateway in front of **both** hostnames through the
+trusted proxy, with the same group admission as the library. Prefer host-only
+authentication cookies; existing domain-wide SSO cookies must be HttpOnly and
+Secure, never readable by uploaded JavaScript. A separate registrable
 domain provides stronger cookie isolation. The
 content host serves only GET/HEAD requests for published static site members
 and single-file HTML artifacts at their exact `/{project}/{name}` URL; the
@@ -401,14 +399,14 @@ remain available, and ordinary ZIP downloads are unchanged.
 
 ### Browser regression tests
 
-Run `npm ci`, `npx playwright install chromium firefox`, then
-`npm run test:browser`. The Playwright suite uses synthetic repositories and a
+Run `pnpm install`, `pnpm exec playwright install chromium firefox`, then
+`pnpm run test:browser`. The Playwright suite uses synthetic repositories and a
 cookie-authenticated proxy on two local hostnames, with no request interception
 or production credentials. Chromium and Firefox exercise native asset loading,
 module workers, WASM, directory navigation, MIME types, ranges, authentication,
 cross-origin library isolation, path containment and overwrite reloads.
-`npm test` also covers ZIP validation, explicit publish kinds and base paths,
-reusable rejected handles, and legacy bundle migration. `npm run typecheck`
+`pnpm test` also covers ZIP validation, explicit publish kinds and base paths,
+reusable rejected handles, and legacy bundle migration. `pnpm run typecheck`
 checks application and browser test code.
 
 ## Project memberships and Kazi
@@ -455,10 +453,7 @@ by default, with a 3-second timeout. Failed refreshes retain last-good mappings
 as stale; without a successful snapshot the status is unavailable. Linked Kazi
 IDs appear on library project pages, and document viewers list their projects.
 
-**Provisioning the Kazi credential and enabling the config is a separate,
-approval-gated operational step.** This feature depends on Kazi's
-`/api/v1/agora-projects` endpoint;
-shipping this code does not provision a credential or change production.
+Kazi is a project tracker; any service that serves this endpoint works.
 
 ## Galleries
 
@@ -505,9 +500,9 @@ registered route is missing from it.
 ## Development
 
 ```bash
-npm test         # vitest suite
-npm run typecheck # tsc --noEmit (src + tests)
-npm run build     # tsc -> dist/
+pnpm test           # vitest suite
+pnpm run typecheck  # tsc --noEmit (src, tests, browser tests)
+pnpm run build      # tsc -> dist/
 ```
 
 ## Knowledge collection
@@ -565,7 +560,7 @@ the blocks the reader selected, and text inside code (fenced or inline) is
 matched literally, so the same words elsewhere never capture it. When a phrase
 repeats after identical text, the viewer highlights the occurrence the thread
 is anchored to. Only a gateway-verified human may
-write; agent browsers and bearer callers can read comments, and local instances
+write; bearer callers can read comments, and local instances
 without browser authentication show them read-only. Browser writes use
 `/api/comments/{project}/{name}` with the usual same-origin and `X-CSRF-Token`
 checks. `GET /api/comments/{project}/{name}/{thread}/messages` pages one
@@ -622,19 +617,35 @@ Search responses expose `semantic` as `ready`, `indexing`, `unavailable`, or
 To rebuild, stop Agora, remove `cache/search.sqlite` and its `-wal`/`-shm`
 companions, and restart. This does not change stored documents or organization.
 
-## Human authentication and rollout
+## Human authentication
 
-Agora trusts a forward-auth gateway's human identity contract. The reverse proxy's
-`forward-auth-oidc` middleware requires an OIDC session on
-both human routers (`public_origin` and `sites_public_origin`), strips client
-copies of every `Remote-*` header, and inserts its own. Configure:
+Agora has no login of its own. Put it behind a reverse proxy with a
+forward-auth gateway (Authelia, Authentik, oauth2-proxy and similar) that
+signs people in and passes their identity in request headers. Configure:
 
 ```yaml
 browser:
-  issuer: https://id.example.com     # exact Remote-Issuer
   trusted_proxy_ips: [192.0.2.10]   # the reverse proxy's socket peer, never a forwarded IP
-  allowed_groups: [admins]          # exact OIDC group names
+  allowed_groups: [admins]          # exact group names
+  headers:                          # optional; these are the defaults
+    user: Remote-User
+    email: Remote-Email             # or none
+    name: Remote-Name               # or none
+    groups: Remote-Groups
+    group_separator: ","            # one of , | ; or a space
 ```
+
+| Header (default) | Required | Use                                                                    |
+| ---------------- | -------- | ---------------------------------------------------------------------- |
+| `Remote-User`    | yes      | The user ID; actions are attributed to `human:<user>`                    |
+| `Remote-Groups`  | yes      | Groups, split on `group_separator`; admission needs one in `allowed_groups` |
+| `Remote-Name`    | no       | Display name, shown beside the user ID; `none` ignores it               |
+| `Remote-Email`   | no       | Unverified email, never used for access; `none` ignores it              |
+
+**The proxy must strip or overwrite client-sent copies of every configured
+header** before it forwards a request; otherwise a client can claim any
+identity. Agora trusts the headers only from a socket peer in
+`trusted_proxy_ips`.
 
 For every request without `Authorization`, Agora requires all of the
 following, and otherwise answers 401 `authentication_required`:
@@ -645,45 +656,26 @@ following, and otherwise answers 401 `authentication_required`:
   `Host` header is **not** checked for identity. A request from the trusted
   peer is admitted whatever `Host` it carries (aliases, internal names and
   ports all work), and a request from any other peer is refused whatever
-  `Host` and `Remote-*` headers it forges.
-- Exactly one each of `Remote-Kind: human`, `Remote-Issuer` equal to `issuer`,
-  a nonempty `Remote-User`, and a nonempty `Remote-Session`.
-- Exactly one well-formed `Remote-Groups`: comma-separated, untrimmed, each
-  name matching `^[A-Za-z0-9._:-]{1,64}$`, no repeats, at most 32. An empty
-  value is an empty list.
+  `Host` and identity headers it forges.
+- Exactly one user header of 1–256 visible ASCII characters.
+- Exactly one groups header of at most 4096 bytes and 32 names. Entries are
+  trimmed and repeats dropped; each must match `^[A-Za-z0-9._:-]{1,64}$`. An
+  empty value is an empty list.
 
 Agora has no user model, so admission is by group. A well-formed list with no
 group from `allowed_groups` (matched exactly and case-sensitively) gets 403
 `group_not_allowed`. An empty or missing `allowed_groups` admits nobody, and
-configured names are validated at startup. There is no fallback to any
-authenticated human, an email, or a subject list. Machine routers do not pass
-through the forward-auth gateway, so Agora also distrusts identity headers on any path that
+configured names are validated at startup. Machine routes may bypass the
+gateway, so Agora also distrusts identity headers on any path that
 percent-decodes to a machine path (such as an encoded slash in
-`/mcp%2Ftransfers%2F`). The retired
-`X-Forwarded-User` header is ignored.
+`/mcp%2Ftransfers%2F`).
 
-### Agent browsers with a domain grant
-
-An agent's isolated browser holding an approved Nebartva session
-`proxy.domain_access` grant for Agora's host arrives through the same
-`forward-auth-oidc` middleware as `Remote-Kind: agent`,
-`Remote-Issuer: nebartva`, the agent id as `Remote-User`, a session
-fingerprint and `Remote-Groups: admins`. Agora admits it with the same trusted
-peer, session and `allowed_groups` checks as a human (the subject must be a
-Nebartva agent id, and the `Host` header is again not checked), and otherwise
-answers 401
-`authentication_required`. Such an agent may only read: `GET` and `HEAD`
-work like a human's, every other method gets 403 `agent_read_only`, and it
-never receives a CSRF token, edit controls or a human attribution. Agents
-change the library through the MCP, where each operation is checked against
-its own grant. Rich artifacts keep their opaque sandbox for agents too.
-
-Agora attributes human actions to `human:<subject>`, for example in library
-commit messages, with the strictly percent-decoded `Remote-Name` beside it when
-present. `Remote-Email` is unverified and never authorizes or keys anything.
-Agora stores no data keyed by a human's email, so the migration needs no data
-conversion. Bearer requests are validated by Agora and never acquire a human
-identity or browser write privileges, even alongside gateway headers.
+The display name may be plain UTF-8 or percent-encoded; Agora decodes it only
+when it contains `%`, and ignores it when it is repeated, over 256 bytes, or
+contains control characters. Agora stores no data keyed by email. Bearer
+requests are validated by Agora and never acquire a human identity or browser
+write privileges, even alongside gateway headers. Agents use the MCP with a
+bearer token or a Nebartva attestation, never the browser path.
 
 Every human browser write (any method other than GET or HEAD) requires all of
 the following, and otherwise gets 403 with no state change:
@@ -692,51 +684,38 @@ the following, and otherwise gets 403 with no state change:
 - No cross-site `Sec-Fetch-Site`: `same-origin` or absent.
 - One `X-CSRF-Token` header from `GET /api/csrf`, which fails with
   `csrf_token_invalid` when missing, malformed, expired, or issued for another
-  origin, human, or login session.
+  origin or user.
 
-A token is an expiry plus `HMAC-SHA256(key, origin, issuer, subject,
-Remote-Session, expiry)`, valid for one hour. The key is 32 random bytes
-generated at startup and never logged or persisted, so a restart invalidates
-every token and needs no configuration. The library UI fetches a fresh token
-before each write and never retries a failed write automatically. The gateway
-also requires a same-origin Origin on cookie-authenticated writes. Browser
-responses are `Cache-Control: private, no-store`.
+A token is an expiry plus `HMAC-SHA256(key, "agora-csrf/v2", origin, user,
+expiry)`, valid for one hour. The key is 32 random bytes generated at startup
+and never logged or persisted, so a restart invalidates every token and needs
+no configuration. The library UI fetches a fresh token before each write and
+never retries a failed write automatically. Browser responses are
+`Cache-Control: private, no-store`.
 
-The OIDC session protects viewing, downloads, and the library. The proxy
-routes exact `/mcp`, `/upload`, `/.well-known/nebartva/validate`, and
-`/.well-known/nebartva/revocations` paths to application authentication, and
-leaves exact `/.well-known/openapi.json` public.
-Bearer artifact requests bypass interactive login but still require valid
-application credentials. `POST /mcp` checks no `Host` header: the credential,
-the bearer token or the Nebartva attestation, is what Agora authenticates
-there, and it keeps an `Origin` guard ahead of authentication — a request
-with no `Origin` (every native MCP client) proceeds normally, and otherwise
-there must be exactly one `Origin` header equal byte-for-byte to
-`public_origin`; a repeated header, a trailing slash, `null` or any other
-value is 403, with no trimming or normalisation. Reaching Agora only through
-the proxy, so that the socket peer is the proxy, stays the deployment's
-responsibility (the routing above) and authorises no MCP call by itself. The
-content hostname is the one `Host` `/mcp` does refuse: `sites_public_origin`
-serves only static sites and single-file HTML, and answers 404 for the
-library, APIs, MCP and uploads even to a valid credential. With human
-protection enabled,
-`/healthz` returns only readiness status. Rich HTML artifacts cannot inherit
-the library's authenticated origin. Static sites and single-file HTML run on
-the separate content origin with its storage; on the library origin, HTML and
-SVG always use an opaque sandbox. Legacy website bundles return
-migration errors.
+### Routing
 
-Production configuration remains in the deployment's configuration repository, with credentials in
-its SOPS overlay. Infrastructure routing remains in the deployment's Ansible task. Release the application, make its updated native configuration
-available through Kalip, then roll out the container and routing together using
-the existing Ansible path. Do not apply the bearer-routing bypass to an older
-Agora build, which did not authenticate viewing routes.
+The gateway protects viewing, downloads and the library on both hostnames
+(`public_origin` and `sites_public_origin`). Route these exact paths past the
+gateway to Agora's own authentication: `/mcp`, paths under `/mcp/transfers/`,
+`/upload`, `/.well-known/nebartva/validate` and
+`/.well-known/nebartva/revocations`; leave `/.well-known/openapi.json` and
+`/healthz` public. Bearer artifact requests (`Authorization: Bearer`) may also
+bypass interactive login; they still need valid application credentials.
 
-The forward-auth gateway release replaces `browser_auth` with `browser` and no longer
-accepts `X-Forwarded-User`, so the build, the `browser` configuration, and the
-switch of the `agora` and `agora-sites` routers from `legacy-forward-auth` to
-`forward-auth-oidc` roll out together. Under the old middleware every
-human gets 401, and the old build rejects the new configuration at startup.
-Machine routers (`/mcp`, `/mcp/transfers/`, `/upload`, `/healthz`, the
-Nebartva callbacks, OpenAPI, and `Authorization: Bearer` on either host) are
-unchanged.
+`POST /mcp` checks no `Host` header: the credential, the bearer token or the
+Nebartva attestation, is what Agora authenticates there, and it keeps an
+`Origin` guard ahead of authentication. A request with no `Origin` (every
+native MCP client) proceeds normally; otherwise there must be exactly one
+`Origin` header equal byte-for-byte to `public_origin`. A repeated header, a
+trailing slash, `null` or any other value is 403, with no trimming or
+normalisation. Reaching Agora only through the proxy, so that the socket peer
+is the proxy, stays the deployment's responsibility and authorises no MCP call
+by itself. The content hostname is the one `Host` `/mcp` does refuse:
+`sites_public_origin` serves only static sites and single-file HTML, and
+answers 404 for the library, APIs, MCP and uploads even to a valid credential.
+With human protection enabled, `/healthz` returns only readiness status. Rich
+HTML artifacts cannot inherit the library's authenticated origin. Static sites
+and single-file HTML run on the separate content origin with its storage; on
+the library origin, HTML and SVG always use an opaque sandbox. Legacy website
+bundles return migration errors.

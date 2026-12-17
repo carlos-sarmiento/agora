@@ -1,7 +1,7 @@
 import { AgoraTransfers } from './file-transfers.js';
-// Boot (order): load config (exit 1 on ConfigError, D40) → gitops init
-// → staging reload → recover → rebuildIndex → sweep once → serve. Web routes
-// beyond /mcp, /upload, and the P2 raw-bytes branch are P4/P5.
+// Boot (order): load config (exit 1 on ConfigError) → gitops init
+// → staging reload → recover → rebuildIndex → sweep once → serve. Route
+// registration itself lives in server.ts.
 
 import { readFileSync } from 'node:fs';
 import { serve } from '@hono/node-server';
@@ -78,10 +78,10 @@ async function main(): Promise<void> {
   await staging.reload(); // (1)
   await gitops.recover(); // (2)
   await store.rebuildIndex(); // (3)
-  await sweeper.runSweep(); // (4) one sweep at boot (expire batch + staging purge, D30)
+  await sweeper.runSweep(); // (4) one sweep at boot (expire batch + staging purge)
 
   // The socket peer is the whole trust boundary for gateway login
-  // (human-auth trusts Remote-* only from browser.trusted_proxy_ips), so this
+  // (human-auth trusts identity headers only from browser.trusted_proxy_ips), so this
   // listener must never rewrite the client address from X-Forwarded-For or
   // Forwarded: no trust-proxy / RealIP / ProxyFix handling here or in the
   // image CMD, and no forwarded-header parsing anywhere in the app.

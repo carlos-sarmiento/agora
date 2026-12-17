@@ -53,7 +53,7 @@ describe('validateName / validateProject', () => {
     expect(validateProject(normalizeName(input))).toBe(ok);
   });
 
-  // Every reserved project name (exact, exhaustive set D23) must be rejected as a project.
+  // Every reserved project name (exact, exhaustive set) must be rejected as a project.
   const reserved = [
     'assets',
     'library',

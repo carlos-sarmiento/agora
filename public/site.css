@@ -1,5 +1,5 @@
 /* Artifacts stylesheet — pinned decisions.
-   Light default; dark via `html.dark` (set by the inline theme script, D17). */
+   Light default; dark via `html.dark` (set by the inline theme script). */
 
 :root {
   --bg: #faf9f7;
@@ -14,7 +14,7 @@
   --gallery-paper: #f2eee7;
   --gallery-ink-soft: #4d4943;
 
-  /* Callout accent colors (§6, light). */
+  /* Callout accent colors (light theme). */
   --callout-note: #0b57d0;
   --callout-tip: #146c2e;
   --callout-important: #6d28d9;

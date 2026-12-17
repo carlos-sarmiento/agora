@@ -1,7 +1,7 @@
-// Sweeper wiring. The plan defines "sweep" as ONE operation:
+// Sweeper wiring. A "sweep" is ONE operation:
 // expire the batch of `expires_at < now` artifacts (git rm + one commit) THEN
 // purge staging — both under their own mutexes (store.sweep runs inside the
-// gitops mutex, D13; staging.purge is standalone). This module composes the two
+// gitops mutex; staging.purge is standalone). This module composes the two
 // into a single `runSweep()`, records `last_sweep_at` for healthz, and
 // owns the `setInterval(sweep, 600_000).unref()` timer. The interval is
 // injectable so tests can drive it fast; the default is 600_000 (10 min).

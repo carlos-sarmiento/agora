@@ -3,7 +3,7 @@
 // no dependency on config loading (avoids an import cycle).
 
 /**
- * Reserved project names (D23, exact + exhaustive). These may not be used as a
+ * Reserved project names (exact + exhaustive). These may not be used as a
  * `project` segment; they collide with real routes or the on-disk `.index/`.
  * They are NOT reserved as artifact `name`s.
  */

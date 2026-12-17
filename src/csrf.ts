@@ -1,25 +1,24 @@
-// Session-bound CSRF tokens for gateway-verified human browser writes
-// (forward-auth gateway contract, "Trusted identity and browser writes").
+// CSRF tokens for gateway-verified human browser writes.
 //
 // A token is `<expiry>.<mac>`: the expiry in Unix seconds and
-// base64url(HMAC-SHA256(key, [origin, issuer, subject, session, expiry])).
-// The key is 32 random bytes generated when the app starts and is never logged
-// or persisted, so every token dies on restart; the UI fetches a fresh token
-// before each write. A token from another origin, human, or login session
-// (Remote-Session) fails verification.
+// base64url(HMAC-SHA256(key, "agora-csrf/v2", origin, subject, expiry)). It is
+// bound to the request's origin and the verified user, not to a login session,
+// because gateways do not expose one. The key is 32 random bytes generated when
+// the app starts and is never logged or persisted, so every token dies on
+// restart; the UI fetches a fresh token before each write. A token for another
+// origin or user fails verification.
 
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 
 export const CSRF_HEADER = 'x-csrf-token';
 export const CSRF_TTL_MS = 60 * 60 * 1000;
 const TOKEN = /^([1-9][0-9]{0,11})\.([A-Za-z0-9_-]{43})$/;
+const DOMAIN = 'agora-csrf/v2';
 
-/** What a token is bound to: the request's origin and verified human session. */
+/** What a token is bound to: the request's origin and the verified user. */
 export interface CsrfBinding {
   origin: string;
-  issuer: string;
   subject: string;
-  session: string;
 }
 
 export class CsrfTokens {
@@ -31,7 +30,7 @@ export class CsrfTokens {
   }
 
   #mac(binding: CsrfBinding, expiry: number): Buffer {
-    const input = JSON.stringify([binding.origin, binding.issuer, binding.subject, binding.session, expiry]);
+    const input = JSON.stringify([DOMAIN, binding.origin, binding.subject, expiry]);
     return createHmac('sha256', this.#key).update(input, 'utf8').digest();
   }
 

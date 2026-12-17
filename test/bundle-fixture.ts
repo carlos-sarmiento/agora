@@ -43,7 +43,7 @@ export async function startBundleFixture(
     allowed_extensions: [...DEFAULT_ALLOWED_EXTENSIONS],
     git: { remote: "", branch: "master", ssh_key_path: "" },
     agents: [{ name: "synthetic-fixture", token: randomUUID() }],
-    browser: { issuer: "https://id.example.test", trusted_proxy_ips: ["127.0.0.1"], allowed_groups: ["admins"] },
+    browser: { trusted_proxy_ips: ["127.0.0.1"], allowed_groups: ["admins"] },
   };
   const now = () => Date.now(),
     gitops = new GitOps({ repoDir, branch: "master", now });
@@ -251,13 +251,10 @@ document.fonts.load('16px Fixture').then(f=>{document.getElementById('font').tex
       for await (const c of req) chunks.push(Buffer.from(c));
       const body = Buffer.concat(chunks);
       const headers = new Headers();
-      // A real reverse proxy preserves Host, and the forward-auth gateway inserts its
-      // verified human identity (synthetic values only).
+      // A real reverse proxy preserves Host, and the forward-auth gateway sets its
+      // identity headers (synthetic values only).
       if (req.headers.host) headers.set("host", req.headers.host);
-      headers.set("remote-kind", "human");
-      headers.set("remote-issuer", "https://id.example.test");
       headers.set("remote-user", "00000000-0000-4000-8000-000000000001");
-      headers.set("remote-session", "synthetic-session");
       headers.set("remote-groups", "admins");
       if (req.headers.origin) headers.set("origin", req.headers.origin);
       if (req.headers["content-type"])

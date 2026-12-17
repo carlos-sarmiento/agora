@@ -1,4 +1,4 @@
-// Bundle zip handling (zip / D20 / D21) — yauzl ^3.4 with the safety gates
+// Bundle zip handling (zip) — yauzl ^3.4 with the safety gates
 // a static-site bundle needs before its files touch the tree. Untrusted zips
 // only: `decodeStrings: true` makes yauzl auto-reject zip-slip names (it emits
 // an `error` event on the offending entry — mapped here to `zip_unsafe`).

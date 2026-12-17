@@ -5,8 +5,8 @@ import { Knowledge } from './knowledge.js';
 import { registerKnowledgeRoutes } from './routes/knowledge.js';
 import { registerCommentRoutes } from './routes/comments.js';
 // Hono app assembly + bearerAuth middleware. Mounts /mcp and /upload
-// (both bearer-guarded), the P4 web viewer/dashboard routes (routes/web.ts,
-// §5.10), and the P5 special routes + /healthz, which live in web.ts.
+// (both bearer-guarded), the web viewer/dashboard routes (routes/web.ts),
+// and the special routes + /healthz, which also live in web.ts.
 
 import { agoraValidationPolicy, verifiedAccess } from './nebartva.js';
 import { Authorizer, MAX_BODY_LIMIT, REVOCATIONS_PATH, VALIDATE_PATH, headerValues as attestationValues, revocationHandler, validationHandler, type Verified } from '@oripoto/nebartva-resource';
@@ -27,10 +27,10 @@ import { notFoundPage } from './templates/notfound.js';
 import { normalizeName } from './names.js';
 import { buildMcpServer, type McpDeps } from './mcp-tools.js';
 import { openApiDocument } from './openapi.js';
-import { authenticateBrowser, headerValues } from './human-auth.js';
+import { authenticateHuman, headerValues } from './human-auth.js';
 import { CSRF_HEADER, CsrfTokens, type CsrfBinding } from './csrf.js';
 
-/** Issues session-bound CSRF tokens for human browser writes. */
+/** Issues origin- and user-bound CSRF tokens for human browser writes. */
 export const CSRF_PATH = '/api/csrf';
 
 export type AppEnv = { Bindings: HttpBindings; Variables: { identity: string; verified?: VerifiedAccess; human?: boolean; humanName?: string; csrfBinding?: CsrfBinding; rawArtifact?: boolean; staticOrigin?: boolean; nebartva?: Verified } };
@@ -111,8 +111,8 @@ export const OPENAPI_PATH = '/.well-known/openapi.json';
 const APPLICATION_AUTH_PATHS = ['/mcp', '/upload', WELL_KNOWN_VALIDATE_PATH, WELL_KNOWN_REVOCATIONS_PATH, OPENAPI_PATH];
 
 /**
- * Paths the proxy routes to machine routers, which do not pass through
- * the forward-auth gateway and so do not strip client-sent Remote-* headers.
+ * Paths the proxy routes to machine routers, which may bypass the
+ * forward-auth gateway and so may keep client-sent identity headers.
  */
 function machinePath(path: string): boolean {
   return APPLICATION_AUTH_PATHS.includes(path) || path.startsWith('/mcp/transfers/') || path === '/healthz';
@@ -159,13 +159,12 @@ export function buildApp(deps: ServerDeps): BuiltApp {
       if (rejected) return rejected;
     } else {
     if (config.browser) {
-      // Only the forward-auth gateway's verified identity headers, from the exact proxy
-      // socket peer, identify a browser caller: an OIDC-authenticated human, or an
-      // agent's isolated browser holding an approved Nebartva domain grant.
-      // The Host header is not an identity check; the proxy peer is.
+      // Only the forward-auth gateway's identity headers, from the exact proxy
+      // socket peer, identify a browser caller. The Host header is not an
+      // identity check; the proxy peer is.
       const result = decodesToMachinePath(c.req.path)
         ? { ok: false, status: 401, error: 'authentication_required' } as const
-        : authenticateBrowser(config.browser, {
+        : authenticateHuman(config.browser, {
           peer: c.env?.incoming?.socket.remoteAddress,
           rawHeaders: c.env?.incoming?.rawHeaders,
         });
@@ -173,28 +172,17 @@ export function buildApp(deps: ServerDeps): BuiltApp {
         c.header('Cache-Control', 'private, no-store');
         return c.json({ error: result.error }, result.status);
       }
-      if (result.identity.kind === 'agent') {
-        // A granted agent may view what the operator can view, never change it:
-        // no human flag, no CSRF binding, every write 403. Agent writes go
-        // through the MCP, where each operation is checked against its grant.
-        c.header('Cache-Control', 'private, no-store');
-        if (!['GET', 'HEAD'].includes(c.req.method)) return c.json({ error: 'agent_read_only' }, 403);
-        c.set('identity', result.identity.principal);
-        await next();
-      } else {
       c.set('identity', result.identity.principal);
       c.set('human', true);
       c.set('humanName', result.identity.name);
       const binding: CsrfBinding = {
         origin: staticOrigin ? config.sites_public_origin! : config.public_origin,
-        issuer: config.browser.issuer,
         subject: result.identity.subject,
-        session: result.identity.session,
       };
       c.set('csrfBinding', binding);
       if (!['GET', 'HEAD'].includes(c.req.method)) {
         // Every cookie-authenticated write: the exact origin, no cross-site
-        // Fetch Metadata, and a CSRF token bound to this login session.
+        // Fetch Metadata, and a CSRF token bound to this origin and user.
         c.header('Cache-Control', 'private, no-store');
         const fetchSite = c.req.header('sec-fetch-site');
         if (c.req.header('origin') !== binding.origin || (fetchSite !== undefined && fetchSite !== 'same-origin'))
@@ -204,7 +192,6 @@ export function buildApp(deps: ServerDeps): BuiltApp {
           return c.json({ error: 'csrf_token_invalid' }, 403);
       }
       await next();
-      }
     } else await next();
     }
     if (config.browser && c.get('rawArtifact') && (/^(text\/html|image\/svg\+xml)(;|$)/.test(c.res.headers.get('content-type') ?? ''))) {
@@ -227,7 +214,7 @@ export function buildApp(deps: ServerDeps): BuiltApp {
   for (const path of [WELL_KNOWN_VALIDATE_PATH, WELL_KNOWN_REVOCATIONS_PATH]) {
     app.all(path, (c) => c.json({ error: 'method not allowed' }, 405, { Allow: 'POST' }));
   }
-  // Issues a CSRF token for the verified human session; the UI fetches a
+  // Issues a CSRF token for the verified human; the UI fetches a
   // fresh one before every write and never retries a failed write.
   app.get(CSRF_PATH, (c) => {
     const binding = c.get('csrfBinding');

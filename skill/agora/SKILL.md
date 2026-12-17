@@ -8,7 +8,7 @@ name: agora
 Agora is the operator's durable knowledge collection and artifact viewer. Documents
 are mostly Markdown, grouped into projects with optional nested folders.
 Agents browse, search, read, and maintain the collection through MCP. Humans
-open viewing links through the forward-auth gateway's OIDC login. Agent MCP and
+open viewing links after signing in through the deployment's forward-auth gateway. Agent MCP and
 transfers use their configured Nebartva authentication; never send a human
 through an agent credential flow.
 
@@ -86,7 +86,7 @@ Check `kazi_status`: `fresh`, `stale` (last-good data), `unavailable` (no succes
 fetch), or `disabled`. Unlinked projects have `kazi: null`. A Kazi-filtered empty
 result during unavailable/disabled mode is not evidence that no documents exist.
 Do not invent mappings or request/create credentials to work around unavailable
-links; provisioning is a separate approval-gated operational step.
+links; setting up the integration is the operator's job.
 
 ## Write and edit Markdown
 
@@ -192,7 +192,7 @@ and publish with **`kind: "static_site"`** and **`base_path`** exactly equal to
 with that prefix or use relative asset URLs. `/assets/...` points to the content
 host's root, not your site. Agora never rewrites paths. Compile dependencies
 before uploading. The result returns `base_path`, `site_url`, and the stable
-viewing `url`; return `url` to the operator verbatim. Production sites are served at
+viewing `url`; return `url` to the operator verbatim. Sites are served on the content host, for example
 `https://sites.example.com/{project}/{name}/`.
 
 Native HTML, JavaScript modules/dynamic imports, CSS, images, fonts, media,

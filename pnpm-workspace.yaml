@@ -1,0 +1,4 @@
+# Dependencies allowed to run install scripts. esbuild fetches its platform
+# binary; nothing else needs a build step.
+allowBuilds:
+  esbuild: true

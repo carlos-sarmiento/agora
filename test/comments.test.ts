@@ -303,14 +303,13 @@ describe('comment browser routes', () => {
   let built: BuiltApp;
   let server: ReturnType<typeof serve>;
   let port: number;
-  const human = (extra: OutgoingHttpHeaders = {}): OutgoingHttpHeaders => ({
-    'remote-kind': 'human', 'remote-issuer': 'https://id.example.test', 'remote-user': 'alex-subject',
-    'remote-session': 'synthetic-session', 'remote-groups': 'admins', 'remote-name': 'Alex', ...extra,
+  const human = (extra: OutgoingHttpHeaders = {}): OutgoingHttpHeaders => ({ 'remote-user': 'alex-subject', 'remote-groups': 'admins', 'remote-name': 'Alex', ...extra,
   });
-  const agent = (): OutgoingHttpHeaders => human({ 'remote-kind': 'agent', 'remote-issuer': 'nebartva', 'remote-user': 'helper', 'remote-session': 'agent-session' });
+  // A machine reader: the MCP bearer token, which may read but never write in the browser UI.
+  const reader = (): OutgoingHttpHeaders => ({ authorization: 'Bearer a-test-token-12345678' });
 
   beforeEach(async () => {
-    const config: Config = { ...baseConfig(h), browser: { issuer: 'https://id.example.test', trusted_proxy_ips: ['127.0.0.1'], allowed_groups: ['admins'] } };
+    const config: Config = { ...baseConfig(h), browser: { trusted_proxy_ips: ['127.0.0.1'], allowed_groups: ['admins'] } };
     built = buildApp({
       config, store: h.store, gitops: h.gitops,
       staging: new Staging({ stagingDir: h.root + '/staging', claimMs: 30 * 60_000 }),
@@ -368,7 +367,7 @@ describe('comment browser routes', () => {
     const data = JSON.parse(page.body);
     expect(data).toMatchObject({ message_count: 7, next_offset: 4 });
     expect(data.messages.map((m: { body: string }) => m.body.length)).toEqual(['reply 1'.length, long.length]);
-    const last = JSON.parse((await send(port, '/api/comments/home/plan.md/' + t.id + '/messages?offset=6', agent())).body);
+    const last = JSON.parse((await send(port, '/api/comments/home/plan.md/' + t.id + '/messages?offset=6', reader())).body);
     expect(last).toMatchObject({ next_offset: null, messages: [{ body: 'reply 5' }] });
     expect((await send(port, '/api/comments/home/plan.md/' + t.id + '/messages?limit=500', human())).status).toBe(400);
     expect((await send(port, '/api/comments/home/plan.md/nope/messages', human())).status).toBe(404);
@@ -405,13 +404,13 @@ describe('comment browser routes', () => {
     expect((await send(port, '/api/csrf', human())).status).toBe(200);
   });
 
-  it('refuses writes without CSRF, from agent browsers, and with bearer tokens', async () => {
+  it('refuses writes without CSRF and with bearer tokens', async () => {
     const before = h.repoRev();
     expect((await post('/api/comments/home/plan.md', { body: 'x' }, human())).status).toBe(403);
-    expect((await post('/api/comments/home/plan.md', { body: 'x' }, agent())).status).toBe(403);
+    expect((await post('/api/comments/home/plan.md', { body: 'x' }, reader())).status).toBe(403);
     expect((await post('/api/comments/home/plan.md', { body: 'x' }, { authorization: 'Bearer a-test-token-12345678' })).status).toBe(403);
     expect(h.repoRev()).toBe(before);
-    const read = await send(port, '/api/comments/home/plan.md', agent());
+    const read = await send(port, '/api/comments/home/plan.md', reader());
     expect(read.status).toBe(200);
     expect(JSON.parse(read.body).can_write).toBe(false);
   });
@@ -430,8 +429,8 @@ describe('comment browser routes', () => {
     expect(page.body).toContain('data-comments-doc="home/plan.md"');
     expect(page.body).toContain('data-comments-write="true"');
     expect(page.body).toContain('/assets/comments.js');
-    const agentPage = await send(port, '/home/plan.md', agent());
-    expect(agentPage.body).toContain('data-comments-write="false"');
+    const readerPage = await send(port, '/home/plan.md', reader());
+    expect(readerPage.body).toContain('data-comments-write="false"');
   });
 
   /** Serve a store with a real renderer, as in production; counts re-renders. */
@@ -444,7 +443,7 @@ describe('comment browser routes', () => {
     const counter = { renders: 0 };
     const real = store.rerenderMarkdown.bind(store);
     store.rerenderMarkdown = async (meta) => { counter.renders++; return real(meta); };
-    const config: Config = { ...baseConfig(h), browser: { issuer: 'https://id.example.test', trusted_proxy_ips: ['127.0.0.1'], allowed_groups: ['admins'] } };
+    const config: Config = { ...baseConfig(h), browser: { trusted_proxy_ips: ['127.0.0.1'], allowed_groups: ['admins'] } };
     const app = buildApp({ config, store, gitops: h.gitops, staging: new Staging({ stagingDir: h.root + '/staging2', claimMs: 30 * 60_000 }), repoDir: h.repoDir, version: 'test', now: h.now });
     const srv = serve({ fetch: app.app.fetch, hostname: '127.0.0.1', port: 0 });
     await new Promise<void>((resolve) => srv.once('listening', resolve));

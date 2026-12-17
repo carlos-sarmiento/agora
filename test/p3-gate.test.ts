@@ -1,9 +1,9 @@
-// P3 gate (plan §8 P3) — bundles + zip safety + bundle serving. Real serve()
-// on port 0 (D44b) so bundle subpaths and redirects run over live sockets, and
+// Bundle gate — bundles + zip safety + bundle serving. Real serve()
+// on port 0 so bundle subpaths and redirects run over live sockets, and
 // the six synthetic fixtures (scripts/make-zip-fixtures.ts) drive every branch:
 //
 //   ok-site      ⇒ 302 /{p}/{n} → /{p}/{n}/ serves index.html; css/png/woff2
-//                  subpaths serve with D28 MIME; its explicit `assets/` dir
+//                  subpaths serve with their MIME type; its explicit `assets/` dir
 //                  entry is skipped, not tripped as forbidden_extension
 //   slip         ⇒ zip_unsafe (yauzl rejects `../evil.txt`)
 //   bomb-count   ⇒ zip_unsafe (10 001 > 10 000 entry cap)
@@ -38,7 +38,7 @@ const FIXTURE_DIR = join(import.meta.dirname, 'fixtures', 'zip');
 beforeAll(() => {
   // Silence stdout (the per-fixture size log) but let stderr through, so a
   // generator failure surfaces its stack instead of a bare ENOENT/exit code.
-  execFileSync('npx', ['tsx', join(import.meta.dirname, '..', 'scripts', 'make-zip-fixtures.ts')], {
+  execFileSync('pnpm', ['exec', 'tsx', join(import.meta.dirname, '..', 'scripts', 'make-zip-fixtures.ts')], {
     stdio: ['ignore', 'ignore', 'inherit'],
   });
 });
@@ -168,7 +168,7 @@ describe('P3 gate — bundle publish + zip safety', () => {
     expect(got.content_type).toBe('text/html; charset=utf-8');
   });
 
-  it('ok-site: GET /{p}/{n} ⇒ 302 to /{p}/{n}/ ; root serves index.html; subpaths serve with D28 MIME', async () => {
+  it('ok-site: GET /{p}/{n} ⇒ 302 to /{p}/{n}/ ; root serves index.html; subpaths serve with their MIME type', async () => {
     await publishBundle(ctx.base, 'proj', 'site', 'ok-site.zip');
 
     // 302 redirect, no trailing slash → trailing slash.
@@ -182,7 +182,7 @@ describe('P3 gate — bundle publish + zip safety', () => {
     expect(root.headers.get('content-type')).toBe('text/html; charset=utf-8');
     expect(await root.text()).toContain('ok-site');
 
-    // Subpaths serve with the D28 MIME for their extension.
+    // Subpaths serve with the MIME type for their extension.
     const css = await fetch(`${ctx.base}/proj/site/assets/site.css`);
     expect(css.status).toBe(200);
     expect(css.headers.get('content-type')).toBe('text/css; charset=utf-8');
@@ -227,7 +227,7 @@ describe('P3 gate — bundle publish + zip safety', () => {
     expect(cd).toBe('inline; filename="a\\"b.html"');
   });
 
-  it('ok-site: ?raw=1 at the bundle root ⇒ 404, checked BEFORE the redirect (rev-3)', async () => {
+  it('ok-site: ?raw=1 at the bundle root ⇒ 404, checked BEFORE the redirect', async () => {
     await publishBundle(ctx.base, 'proj', 'site', 'ok-site.zip');
     const res = await fetch(`${ctx.base}/proj/site?raw=1`, { redirect: 'manual' });
     expect(res.status).toBe(404);
@@ -354,7 +354,7 @@ describe('P3 gate — bundle publish + zip safety', () => {
     expect(r.error).toBe('not_a_zip');
   });
 
-  it('kind auto, extensionless name ⇒ forbidden_extension (unchanged from P2)', async () => {
+  it('kind auto, extensionless name ⇒ forbidden_extension (same rule as single-file publish)', async () => {
     const handle = await upload(ctx.base, Buffer.from('x'));
     const r = await call(ctx.base, 'publish_artifact', {
       project: 'proj',
@@ -407,7 +407,7 @@ describe('P3 gate — staged bundles + overwrite transitions', () => {
     expect(root.status).toBe(200);
     // Handle consumed on success ⇒ no longer claimable.
     expect(ctx.staging.get(handle)).toBeUndefined();
-    // The staging .bin is gone (deleted after extraction, D25).
+    // The staging .bin is gone (deleted after extraction).
     expect(existsSync(ctx.staging.binPath(handle))).toBe(false);
   });
 

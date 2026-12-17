@@ -330,12 +330,9 @@ describe('knowledge documents', () => {
 });
 
 it('requires a trusted forward-auth gateway human and same-origin writes while retaining bearer access', async () => {
-  config.browser = { issuer: 'https://id.example.test', trusted_proxy_ips: ['127.0.0.1'], allowed_groups: ['admins'] };
+  config.browser = { trusted_proxy_ips: ['127.0.0.1'], allowed_groups: ['admins'] };
   const human = {
-    'remote-kind': 'human',
-    'remote-issuer': 'https://id.example.test',
     'remote-user': '00000000-0000-4000-8000-000000000001',
-    'remote-session': 'synthetic-session',
     'remote-groups': 'admins,editors',
     'remote-name': 'Jos%C3%A9%20Q.',
     'remote-email': 'unverified@example.test',

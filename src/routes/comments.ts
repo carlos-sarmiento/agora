@@ -1,7 +1,7 @@
 // Browser routes for document comments. Reads are open to every admitted
-// browser caller (the operator, or an agent browser with a domain grant). Writes need
-// a gateway-verified human; the server middleware has already enforced the
-// exact Origin, same-origin Fetch Metadata and a session-bound CSRF token.
+// caller (a gateway-verified human, or a bearer client). Writes need a
+// gateway-verified human; the server middleware has already enforced the exact
+// Origin, same-origin Fetch Metadata and an origin- and user-bound CSRF token.
 
 import type { Context, Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';

@@ -1,4 +1,4 @@
-// P1 gate harness (P1): mkdtemp working repo + `git init --bare` file://
+// Store/gitops test harness: mkdtemp working repo + `git init --bare` file://
 // remote, injectable clock, fast push backoff (backoffBaseMs: 100).
 
 import { mkdtemp, rm, mkdir } from 'node:fs/promises';

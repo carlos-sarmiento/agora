@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# P4 gate (plan §8 P4 part b). Boots a dev server against a temp data dir,
+# Viewer shell gate (the curl half of the rendering checks; the vitest half is
+# test/p4-gate.test.ts). Boots a dev server against a temp data dir,
 # publishes the kitchen-sink fixture and a plain doc via MCP, then curls the
 # viewer pages. Asserts: the <template> raw source is present on the markdown
 # page; the mermaid CDN <script> is present for the kitchen-sink page and ABSENT
@@ -35,11 +36,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Regenerate the buildable/harvested fixtures (gitignored).
-npx tsx scripts/make-p4-fixtures.ts >/dev/null 2>&1 || fail "fixture generation failed"
+# Regenerate the built fixtures (gitignored).
+pnpm exec tsx scripts/make-p4-fixtures.ts >/dev/null 2>&1 || fail "fixture generation failed"
 
 # Boot the dev server.
-AGORA_CONFIG="$CONFIG" npx tsx src/main.ts >"$WORK/server.log" 2>&1 &
+AGORA_CONFIG="$CONFIG" pnpm exec tsx src/main.ts >"$WORK/server.log" 2>&1 &
 SERVER_PID=$!
 
 # Wait for readiness (dashboard at /).

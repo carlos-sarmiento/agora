@@ -1,22 +1,26 @@
 # Example compose file for the Agora host.
-# Set KALIP_CONFIG_URL and KALIP_TOKEN_FILE, then `docker compose up -d`.
+# Copy config.example.yaml to agora.yaml, edit it, then `docker compose up -d`.
 
 services:
   agora:
     build: .
-    # Or pull a prebuilt image instead of building:
-    # image: agora:latest
+    # Or pull the published image instead of building:
+    # image: ghcr.io/carlos-sarmiento/agora:latest
     restart: unless-stopped
-    user: "${AGORA_UID:-1003}:${AGORA_GID:-1003}"
+    user: "${AGORA_UID:-10001}:${AGORA_GID:-10001}"
     ports:
       - "8700:8700"
     volumes:
       # Persists artifacts, cache, and staging across restarts.
       - ./data:/data
-      - ${KALIP_TOKEN_FILE:?Set KALIP_TOKEN_FILE}:/run/secrets/kalip-token:ro
-    tmpfs:
-      - /run/agora:rw,nosuid,nodev,mode=1777
-    environment:
-      KALIP_INIT_URL: ${KALIP_CONFIG_URL:?Set KALIP_CONFIG_URL}
-      KALIP_INIT_DESTINATION: /run/agora/config.yaml
-      KALIP_INIT_TOKEN_FILE: /run/secrets/kalip-token
+      # Option 1: mount the configuration file directly.
+      - ./agora.yaml:/run/agora/config.yaml:ro
+    # Option 2: fetch it from a Kalip server at startup. Remove the
+    # agora.yaml mount above and uncomment these lines.
+    # tmpfs:
+    #   - /run/agora:rw,nosuid,nodev,mode=1777
+    # environment:
+    #   KALIP_INIT_URL: https://kalip.example.com/agora/config.yaml
+    #   KALIP_INIT_DESTINATION: /run/agora/config.yaml
+    #   KALIP_INIT_TOKEN_FILE: /run/secrets/kalip-token
+    # secrets: [kalip-token]

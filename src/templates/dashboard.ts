@@ -1,6 +1,6 @@
 // Dashboard: server-rendered table sorted `updated_at` desc, one
 // client-side substring filter across all text columns. Read-only. Columns
-// (exact, D37): name (link), project, kind icon, agent, description, size
+// (exact): name (link), project, kind icon, agent, description, size
 // (human), created, expires-in (red < 24 h), git provenance (short rev + `*`
 // dirty marker, title = origin@branch). esc() on every cell.
 

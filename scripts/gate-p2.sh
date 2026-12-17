@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# P2 gate (plan §8 P2). Boots a dev server against a temp data dir, exercises
+# MCP + upload shell gate. Boots a dev server against a temp data dir, exercises
 # the MCP endpoint + upload endpoint end-to-end via curl. Every /mcp curl sends
 # the dual Accept header + bearer. Exits non-zero on any mismatch.
 set -euo pipefail
 
 ACCEPT='application/json, text/event-stream'
 # BASE and TOKEN are overridable via env so the SAME assertions can run against
-# a container (P6 gate) instead of a locally-booted dev server. Defaults keep
-# the standalone P2 behavior unchanged. GATE_EXTERNAL=1 skips the dev-server
+# a container image instead of a locally-booted dev server. Defaults keep
+# the standalone dev-server behavior unchanged. GATE_EXTERNAL=1 skips the dev-server
 # boot and points every curl at an already-running server (the container).
 TOKEN="${GATE_TOKEN:-gate-token-0123456789abcd}"
 BASE="${GATE_BASE:-http://127.0.0.1:8711}"
@@ -40,7 +40,7 @@ agents:
 YAML
 
   # Boot the dev server.
-  AGORA_CONFIG="$CONFIG" npx tsx src/main.ts >"$WORK/server.log" 2>&1 &
+  AGORA_CONFIG="$CONFIG" pnpm exec tsx src/main.ts >"$WORK/server.log" 2>&1 &
   SERVER_PID=$!
 fi
 
@@ -114,7 +114,7 @@ ERR="$(call publish_artifact '{"project":"gate","name":"x.txt","description":"no
 echo "$ERR" | grep -q '"bad_request"' || fail "expected bad_request: $ERR"
 pass "no content => bad_request"
 
-echo "== 7. ttl_days 40 => invalid_ttl (proves D9) =="
+echo "== 7. ttl_days 40 => invalid_ttl (30-day maximum) =="
 TTL_FILE="$WORK/ttl.txt"
 printf x >"$TTL_FILE"
 TTL_HANDLE="$(curl -s -X POST "$UP" -H "Authorization: Bearer $TOKEN" --data-binary @"$TTL_FILE" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{process.stdout.write(JSON.parse(s).handle ?? "")})')"

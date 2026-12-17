@@ -1,7 +1,7 @@
 // Config loading with zod validation.
 // loadConfig(path) throws a typed ConfigError on any failure; main.ts turns
-// that into `config error: {path}: {issue}` on stderr + exit 1. main.ts
-// is NOT part of P0 — this module only throws.
+// that into `config error: {path}: {issue}` on stderr + exit 1. This module
+// never prints or exits itself — it only throws.
 
 import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
 import { parse as parseYaml } from 'yaml';
@@ -103,8 +103,8 @@ const ConfigSchema = z
     agents: AgentsSchema,
     nebartva: NebartvaSchema.optional(),
     kazi: KaziSchema.optional(),
-    // The forward-auth gateway's verified human identity (browser profile for a
-    // service without users). Omit for an unprotected local instance; browser
+    // Human identity from a forward-auth gateway in front of Agora (identity
+    // headers set by Authelia, Authentik, oauth2-proxy, ...). Omit for an unprotected local instance; browser
     // mutations then stay disabled. Trust is the exact proxy socket peer in
     // trusted_proxy_ips; the request Host is never an identity check.
     browser: BrowserSchema.optional(),

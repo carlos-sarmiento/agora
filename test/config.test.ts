@@ -535,26 +535,44 @@ describe('static content origin', () => {
 
 describe('the forward-auth gateway browser identity', () => {
   const browser = (lines: string) => HAPPY + '\nbrowser:\n' + lines;
-  it('parses the profile for a service without users', () => {
+  const DEFAULTS = { user: 'Remote-User', email: 'Remote-Email', name: 'Remote-Name', groups: 'Remote-Groups', group_separator: ',' };
+  it('parses the profile with default header names', () => {
     expect(loadConfig(writeConfig(browser(
-      '  issuer: https://id.example.com\n  trusted_proxy_ips: [192.0.2.10]\n  allowed_groups: [admins]\n',
-    ))).browser).toEqual({ issuer: 'https://id.example.com', trusted_proxy_ips: ['192.0.2.10'], allowed_groups: ['admins'] });
+      '  trusted_proxy_ips: [192.0.2.10]\n  allowed_groups: [admins]\n',
+    ))).browser).toEqual({ trusted_proxy_ips: ['192.0.2.10'], allowed_groups: ['admins'] });
     expect(loadConfig(writeConfig(HAPPY)).browser).toBeUndefined();
   });
+  it('takes configured header names, a separator, and none for email and name', () => {
+    expect(loadConfig(writeConfig(browser(
+      '  trusted_proxy_ips: [192.0.2.10]\n  headers:\n    user: X-Forwarded-User\n    groups: X-Forwarded-Groups\n' +
+      '    email: none\n    name: none\n    group_separator: "|"\n',
+    ))).browser!.headers).toEqual({ user: 'X-Forwarded-User', email: 'none', name: 'none', groups: 'X-Forwarded-Groups', group_separator: '|' });
+    expect(loadConfig(writeConfig(browser(
+      '  trusted_proxy_ips: [192.0.2.10]\n  headers:\n    email: X-Email\n',
+    ))).browser!.headers).toEqual({ ...DEFAULTS, email: 'X-Email' });
+    for (const sep of ['","', '"|"', '";"', '" "']) {
+      expect(() => loadConfig(writeConfig(browser(`  trusted_proxy_ips: [192.0.2.10]\n  headers:\n    group_separator: ${sep}\n`)))).not.toThrow();
+    }
+  });
   it('defaults a missing allowed_groups to the empty list, which admits nobody', () => {
-    expect(loadConfig(writeConfig(browser('  issuer: https://id.example.com\n  trusted_proxy_ips: [192.0.2.10]\n')))
+    expect(loadConfig(writeConfig(browser('  trusted_proxy_ips: [192.0.2.10]\n')))
       .browser!.allowed_groups).toEqual([]);
   });
   it.each(['"admins "', '"ad mins"', '""', 'admins/ops', '"' + 'a'.repeat(65) + '"'])('rejects the configured group %s at startup', (group) => {
     expect(() => loadConfig(writeConfig(browser(
-      `  issuer: https://id.example.com\n  trusted_proxy_ips: [192.0.2.10]\n  allowed_groups: [${group}]\n`,
+      `  trusted_proxy_ips: [192.0.2.10]\n  allowed_groups: [${group}]\n`,
     )))).toThrow(ConfigError);
   });
   it.each([
-    ['a missing issuer', '  trusted_proxy_ips: [192.0.2.10]\n'],
-    ['missing trusted proxies', '  issuer: https://id.example.com\n'],
-    ['an empty trusted proxy list', '  issuer: https://id.example.com\n  trusted_proxy_ips: []\n'],
-    ['an unknown key', '  issuer: https://id.example.com\n  trusted_proxy_ips: [192.0.2.10]\n  identity_header: X-Forwarded-User\n'],
+    ['missing trusted proxies', '  allowed_groups: [admins]\n'],
+    ['an empty trusted proxy list', '  trusted_proxy_ips: []\n'],
+    ['an unknown key', '  trusted_proxy_ips: [192.0.2.10]\n  identity_header: X-Forwarded-User\n'],
+    ['the removed issuer key', '  issuer: https://id.example.com\n  trusted_proxy_ips: [192.0.2.10]\n'],
+    ['an unknown header key', '  trusted_proxy_ips: [192.0.2.10]\n  headers:\n    session: X-Session\n'],
+    ['a header name with a colon', '  trusted_proxy_ips: [192.0.2.10]\n  headers:\n    user: "X-User:"\n'],
+    ['none for the user header', '  trusted_proxy_ips: [192.0.2.10]\n  headers:\n    user: none\n'],
+    ['none for the groups header', '  trusted_proxy_ips: [192.0.2.10]\n  headers:\n    groups: none\n'],
+    ['another group separator', '  trusted_proxy_ips: [192.0.2.10]\n  headers:\n    group_separator: "/"\n'],
   ])('rejects %s', (_label, lines) => {
     expect(() => loadConfig(writeConfig(browser(lines)))).toThrow(ConfigError);
   });

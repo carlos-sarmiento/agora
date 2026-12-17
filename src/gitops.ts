@@ -46,7 +46,7 @@ function sshChildEnv(sshKeyPath: string): Record<string, string> {
 }
 
 const PUSH_BACKOFF_CAP_MS = 900_000; // 15 min
-const UNPUSHED_CACHE_MS = 60_000; // §5.5
+const UNPUSHED_CACHE_MS = 60_000; // how long the unpushed-commit count is cached
 
 export class GitOps {
   readonly repoDir: string;

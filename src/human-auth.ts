@@ -1,73 +1,74 @@
-// Forward-auth gateway human identity (contract sections "Trusted identity and
-// browser writes" and "Human groups and display name"). The reverse proxy's
-// forward-auth-oidc middleware verifies the OIDC session, strips
-// client copies of every Remote-* header and inserts its own. Those headers
-// mean something only when they arrive from the exact trusted proxy socket
-// peer. The peer, never the Host header, is the trust boundary: Agora is
-// reachable only through the proxy, so a Host comparison adds failures
-// (aliases, internal names, ports) without adding trust.
+// Browser identity from a forward-auth gateway (Authelia, Authentik,
+// oauth2-proxy, ...). The gateway signs the user in and sets identity headers
+// whose names are configurable (`browser.headers`). Those headers mean
+// something only when they arrive from the exact trusted proxy socket peer,
+// and the proxy in front of Agora must strip or overwrite client-sent copies of
+// every configured header. The peer, never the Host header, is the trust
+// boundary: Agora is reachable only through the proxy, so a Host comparison
+// adds failures (aliases, internal names, ports) without adding trust.
 //
 // Agora has no user model: every admitted human may use the whole library.
-// Admission is therefore by configured OIDC group (`browser.allowed_groups`),
-// and an empty list admits nobody. The audit principal is `human:<subject>`.
+// Admission is therefore by configured group (`browser.allowed_groups`), and an
+// empty list admits nobody. The audit principal is `human:<user>`. Agents never
+// use this path; they authenticate to the MCP with Nebartva attestations.
 
 import { z } from 'zod/v3';
 
-/** OIDC group-name grammar shared by the gateway and the config check. */
+/** Group-name grammar shared by the header parser and the config check. */
 export const GROUP_NAME = /^[A-Za-z0-9._:-]{1,64}$/;
-/** The gateway forwards at most this many groups. */
+/** At most this many groups are accepted from the gateway. */
 export const MAX_GROUPS = 32;
 const MAX_NAME_BYTES = 256;
 const MAX_EMAIL_BYTES = 254;
+const MAX_GROUPS_BYTES = 4096;
+const HEADER_NAME = /^[A-Za-z0-9-]{1,64}$/;
+/** Characters that may separate groups in the groups header. */
+export const GROUP_SEPARATORS = [',', '|', ';', ' '] as const;
 
-export const BrowserSchema = z.object({
-  // Exact Remote-Issuer value, for example https://id.example.com.
-  issuer: z.string().url(),
-  // Exact socket addresses of the trusted reverse proxy. Never a forwarded IP.
-  trusted_proxy_ips: z.array(z.string().min(1)).min(1),
-  // Exact, case-sensitive OIDC group names. Empty or missing admits nobody.
-  allowed_groups: z.array(z.string().regex(GROUP_NAME,
-    'must match ^[A-Za-z0-9._:-]{1,64}$')).default([]),
+// The user and groups headers are required, so they cannot be "none".
+const headerName = (fallback: string) => z.string().regex(HEADER_NAME, 'must be an HTTP header name')
+  .refine((name) => name.toLowerCase() !== 'none', 'cannot be none').default(fallback);
+// Email and name may be switched off with "none".
+const optionalHeaderName = (fallback: string) =>
+  z.union([z.literal('none'), z.string().regex(HEADER_NAME, 'must be an HTTP header name or none')]).default(fallback);
+
+export const BrowserHeadersSchema = z.object({
+  user: headerName('Remote-User'),
+  email: optionalHeaderName('Remote-Email'),
+  name: optionalHeaderName('Remote-Name'),
+  groups: headerName('Remote-Groups'),
+  group_separator: z.enum(GROUP_SEPARATORS).default(','),
 }).strict();
 
-export type BrowserConfig = z.infer<typeof BrowserSchema>;
+export const BrowserSchema = z.object({
+  // Exact socket addresses of the trusted reverse proxy. Never a forwarded IP.
+  trusted_proxy_ips: z.array(z.string().min(1)).min(1),
+  // Exact, case-sensitive group names. Empty or missing admits nobody.
+  allowed_groups: z.array(z.string().regex(GROUP_NAME,
+    'must match ^[A-Za-z0-9._:-]{1,64}$')).default([]),
+  // Optional; each unset name takes its default.
+  headers: BrowserHeadersSchema.optional(),
+}).strict();
+
+export type BrowserHeaders = z.infer<typeof BrowserHeadersSchema>;
+/** Browser settings; `headers` and each of its fields fall back to the defaults. */
+export type BrowserConfig = Omit<z.infer<typeof BrowserSchema>, 'headers'> & { headers?: Partial<BrowserHeaders> };
+
+export const DEFAULT_HEADERS: BrowserHeaders = {
+  user: 'Remote-User', email: 'Remote-Email', name: 'Remote-Name', groups: 'Remote-Groups', group_separator: ',',
+};
 
 export interface HumanIdentity {
   /** Audit and attribution principal: `human:<subject>`. */
   principal: string;
+  /** The gateway's user header value. */
   subject: string;
-  /** Opaque session fingerprint; an identifier, never a credential. */
-  session: string;
   groups: string[];
-  /** Strictly decoded Remote-Name; display text only, escape when rendering. */
+  /** Decoded display name; display text only, escape when rendering. */
   name?: string;
-  /** Unverified Remote-Email; an audit label only, never authorize or key on it. */
+  /** Unverified email; an audit label only, never authorize or key on it. */
   email?: string;
 }
-
-/**
- * An agent the forward-auth gateway admitted with an approved Nebartva session
- * `proxy.domain_access` grant for this host (the agent's isolated browser).
- * Kind `agent`, issuer `nebartva`, subject = the agent id. Never a human: it
- * gets no CSRF binding and no browser writes.
- */
-export interface AgentIdentity {
-  /** Audit principal: the plain agent id, as on Agora's MCP surface. */
-  principal: string;
-  agentId: string;
-  /** Opaque fingerprint of the agent session; an identifier, never a credential. */
-  session: string;
-  groups: string[];
-}
-
-/** The forward-auth gateway's fixed issuer for agents admitted by a Nebartva domain grant. */
-export const GRANT_ISSUER = 'nebartva';
-/** Nebartva agent id grammar. */
-const AGENT_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
-
-export type BrowserIdentity =
-  | ({ kind: 'human' } & HumanIdentity)
-  | ({ kind: 'agent' } & AgentIdentity);
 
 export type HumanAuthResult =
   | { ok: true; identity: HumanIdentity }
@@ -83,11 +84,12 @@ export interface HumanRequest {
   rawHeaders: readonly string[] | undefined;
 }
 
-/** Every value of a header, in order, from Node's raw header list. */
+/** Every value of a header (case-insensitive name), in order, from Node's raw header list. */
 export function headerValues(rawHeaders: readonly string[], name: string): string[] {
+  const wanted = name.toLowerCase();
   const values: string[] = [];
   for (let i = 0; i + 1 < rawHeaders.length; i += 2) {
-    if (rawHeaders[i]!.toLowerCase() === name) values.push(rawHeaders[i + 1]!);
+    if (rawHeaders[i]!.toLowerCase() === wanted) values.push(rawHeaders[i + 1]!);
   }
   return values;
 }
@@ -102,44 +104,58 @@ export function socketPeer(address: string | undefined): string | undefined {
   return address?.replace(/^::ffff:/, '');
 }
 
+/** The configured header names, with defaults for every unset one. */
+export function resolveHeaders(headers: Partial<BrowserHeaders> | undefined): BrowserHeaders {
+  return { ...DEFAULT_HEADERS, ...headers };
+}
+
 /**
- * Parses Remote-Groups strictly. Returns undefined when the header breaks the
- * gateway contract: absent or repeated, an empty entry, a name outside the
- * grammar, a repeated name, or more than 32 names. An empty value is an empty
- * list. Entries are not trimmed and the sort order is not relied on.
+ * Parses the groups header. Returns undefined when it breaks the gateway
+ * contract: absent or repeated, over 4096 bytes, more than 32 names, or a
+ * name outside the grammar. Entries are trimmed and duplicates dropped; an
+ * empty or blank value is an empty list.
  */
-export function parseGroups(rawHeaders: readonly string[]): string[] | undefined {
-  const values = headerValues(rawHeaders, 'remote-groups');
+export function parseGroups(rawHeaders: readonly string[], name: string = DEFAULT_HEADERS.groups,
+  separator: string = DEFAULT_HEADERS.group_separator): string[] | undefined {
+  const values = headerValues(rawHeaders, name);
   if (values.length !== 1) return undefined;
   const value = values[0]!;
-  if (value === '') return [];
-  const groups = value.split(',');
-  if (groups.length > MAX_GROUPS) return undefined;
-  const seen = new Set<string>();
-  for (const group of groups) {
-    if (!GROUP_NAME.test(group) || seen.has(group)) return undefined;
-    seen.add(group);
+  if (value.length > MAX_GROUPS_BYTES) return undefined;
+  if (value.trim() === '') return [];
+  const entries = value.split(separator);
+  if (entries.length > MAX_GROUPS) return undefined;
+  const groups: string[] = [];
+  for (const entry of entries) {
+    const group = entry.trim();
+    if (!GROUP_NAME.test(group)) return undefined;
+    if (!groups.includes(group)) groups.push(group);
   }
   return groups;
 }
 
 /**
- * Strict percent-decoding of Remote-Name (`+` is not a space). Absent when
- * repeated, over 256 bytes, badly encoded, not valid UTF-8, empty, or
- * containing control characters.
+ * The display name: plain UTF-8 ("Alice Smith") or percent-encoded, decoded
+ * only when it contains `%`, as gateways differ. A value that does not decode
+ * is kept as sent. Absent when repeated, over 256 bytes, not valid UTF-8,
+ * empty, padded with whitespace, or containing control or format characters.
  */
-export function displayName(rawHeaders: readonly string[]): string | undefined {
-  const value = single(rawHeaders, 'remote-name');
-  if (value === undefined || Buffer.byteLength(value, 'latin1') > MAX_NAME_BYTES) return undefined;
-  if (!/^(?:[\x21-\x24\x26-\x7e]|%[0-9A-Fa-f]{2})+$/.test(value)) return undefined;
-  let name: string;
-  try { name = decodeURIComponent(value); } catch { return undefined; }
-  if (name === '' || /\p{Cc}/u.test(name)) return undefined;
-  return name;
+export function displayName(rawHeaders: readonly string[], name: string = DEFAULT_HEADERS.name): string | undefined {
+  const value = single(rawHeaders, name);
+  // Node hands header bytes over as latin1, one character per byte.
+  if (value === undefined || value.length > MAX_NAME_BYTES) return undefined;
+  let text: string;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.from(value, 'latin1'));
+  } catch { return undefined; }
+  if (text.includes('%')) {
+    try { text = decodeURIComponent(text); } catch { /* not percent-encoded: keep as sent */ }
+  }
+  if (text === '' || text !== text.trim() || /[\p{Cc}\p{Cf}]/u.test(text)) return undefined;
+  return text;
 }
 
-function auditEmail(rawHeaders: readonly string[]): string | undefined {
-  const value = single(rawHeaders, 'remote-email');
+function auditEmail(rawHeaders: readonly string[], name: string): string | undefined {
+  const value = single(rawHeaders, name);
   if (value === undefined || value.length > MAX_EMAIL_BYTES) return undefined;
   return /^[\x21-\x2b\x2d-\x3f\x41-\x7e]+@[\x21-\x2b\x2d-\x3f\x41-\x7e]+$/.test(value) ? value : undefined;
 }
@@ -155,66 +171,30 @@ export function authenticateHuman(
   const raw = request.rawHeaders;
   const peer = socketPeer(request.peer);
   if (!raw || !peer || !config.trusted_proxy_ips.includes(peer)) return UNAUTHENTICATED;
+  const headers = resolveHeaders(config.headers);
 
-  const kind = single(raw, 'remote-kind');
-  const issuer = single(raw, 'remote-issuer');
-  const subject = single(raw, 'remote-user');
-  const session = single(raw, 'remote-session');
-  if (kind !== 'human' || issuer !== config.issuer) return UNAUTHENTICATED;
   // Visible ASCII only: the principal is written into audit records.
+  const subject = single(raw, headers.user);
   if (!subject || !/^[\x21-\x7e]{1,256}$/.test(subject)) return UNAUTHENTICATED;
-  if (!session || !/^[\x21-\x7e]{1,512}$/.test(session)) return UNAUTHENTICATED;
 
-  // A broken Remote-Groups is a gateway contract violation, not a missing
+  // A broken groups header is a gateway contract violation, not a missing
   // group: it must not tell an allowed human that they are not allowed.
-  const groups = parseGroups(raw);
+  const groups = parseGroups(raw, headers.groups, headers.group_separator);
   if (groups === undefined) return UNAUTHENTICATED;
   if (!groups.some((group) => config.allowed_groups.includes(group))) {
     return { ok: false, status: 403, error: 'group_not_allowed' };
   }
 
-  const identity: HumanIdentity = { principal: `human:${subject}`, subject, session, groups };
-  const name = displayName(raw);
-  if (name !== undefined) identity.name = name;
-  const email = auditEmail(raw);
-  if (email !== undefined) identity.email = email;
+  const identity: HumanIdentity = { principal: `human:${subject}`, subject, groups };
+  if (headers.name !== 'none') {
+    const name = displayName(raw, headers.name);
+    if (name !== undefined) identity.name = name;
+  }
+  if (headers.email !== 'none') {
+    const email = auditEmail(raw, headers.email);
+    if (email !== undefined) identity.email = email;
+  }
   return { ok: true, identity };
-}
-
-export type BrowserAuthResult =
-  | { ok: true; identity: BrowserIdentity }
-  | { ok: false; status: 401; error: 'authentication_required' }
-  | { ok: false; status: 403; error: 'group_not_allowed' };
-
-/**
- * Verifies a gateway-asserted browser caller: an OIDC-authenticated human, or an agent
- * whose isolated browser holds an approved Nebartva domain grant. Both need
- * the trusted proxy peer, a session fingerprint and a group from
- * `allowed_groups`. The Host header is never checked: the proxy peer is the
- * trust boundary. The caller decides what an agent may do.
- */
-export function authenticateBrowser(
-  config: BrowserConfig,
-  request: HumanRequest,
-): BrowserAuthResult {
-  const raw = request.rawHeaders;
-  if (!raw || single(raw, 'remote-kind') !== 'agent') {
-    const result = authenticateHuman(config, request);
-    return result.ok ? { ok: true, identity: { kind: 'human', ...result.identity } } : result;
-  }
-  const peer = socketPeer(request.peer);
-  if (!peer || !config.trusted_proxy_ips.includes(peer)) return UNAUTHENTICATED;
-  if (single(raw, 'remote-issuer') !== GRANT_ISSUER) return UNAUTHENTICATED;
-  const agentId = single(raw, 'remote-user');
-  const session = single(raw, 'remote-session');
-  if (!agentId || !AGENT_ID.test(agentId)) return UNAUTHENTICATED;
-  if (!session || !/^[\x21-\x7e]{1,512}$/.test(session)) return UNAUTHENTICATED;
-  const groups = parseGroups(raw);
-  if (groups === undefined) return UNAUTHENTICATED;
-  if (!groups.some((group) => config.allowed_groups.includes(group))) {
-    return { ok: false, status: 403, error: 'group_not_allowed' };
-  }
-  return { ok: true, identity: { kind: 'agent', principal: agentId, agentId, session, groups } };
 }
 
 /** `human:<subject>` with the display name beside it, for audit records. */

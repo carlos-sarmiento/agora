@@ -1,7 +1,7 @@
 // Web viewer + dashboard routes. Registered on the
-// Hono app after /mcp and /upload. Request order for /{project}/{name} is rev 4
-// §5.10 EXACTLY: normalize project/name only, isLive check, ?raw=1 BEFORE
-// any redirect, trailing-slash/bundle redirects, then viewer routing.
+// Hono app after /mcp and /upload. Request handling order for /{project}/{name}
+// matters — do not reorder: normalize project/name only, isLive check, ?raw=1
+// BEFORE any redirect, trailing-slash/bundle redirects, then viewer routing.
 // Every artifact page + raw response sends Cache-Control: no-cache.
 
 import { createReadStream, existsSync, statSync } from 'node:fs';
@@ -54,7 +54,7 @@ export interface WebDeps {
   now: () => number;
 }
 
-/** The D38 404 page, status 404, no-cache. */
+/** The shared 404 page, status 404, no-cache. */
 function notFound(c: Context<AppEnv>): Response {
   c.header('Cache-Control', 'no-cache');
   return c.html(notFoundPage(), 404);
@@ -118,7 +118,7 @@ export function registerWebRoutes(app: Hono<AppEnv>, deps: WebDeps): void {
   // healthz: no auth, exactly these keys. `unpushed_commits` is null when
   // push is disabled or the remote ref is unknown; `push_enabled` = a remote is
   // configured; `staging_files` counts `.bin` files; `last_sweep_at` is the
-  // sweeper's stamp (null before the first sweep). no-cache (rev-3).
+  // sweeper's stamp (null before the first sweep). Always no-cache.
   app.get('/healthz', async (c) => {
     c.header('Cache-Control', 'no-cache');
     return c.json({
@@ -189,14 +189,14 @@ export function registerWebRoutes(app: Hono<AppEnv>, deps: WebDeps): void {
     return c.html(galleryPage(gallery, store, now(), store.contentExpirationEnabled));
   });
 
-  // A bare `/{project}` (no name segment) ⇒ D38 404 page — no project listings
+  // A bare `/{project}` (no name segment) ⇒ the 404 page — no project listings
   //. Registered before `/:project/:name` (different path arity; Hono keeps
   // them distinct) and after the static special routes above.
   app.get('/:project', (c) => notFound(c));
 
   // Single artifact by name. Registered BEFORE the wildcard so a no-slash bundle
-  // URL reaches the redirect here rather than being swallowed by `*` (P3
-  // routing finding: Hono's `*` matches an empty tail).
+  // URL reaches the redirect here rather than being swallowed by `*` (Hono's
+  // `*` matches an empty tail).
   app.get('/:project/:name', async (c) => {
     const project = normalizeName(c.req.param('project'));
     const name = normalizeName(c.req.param('name'));
@@ -240,7 +240,7 @@ export function registerWebRoutes(app: Hono<AppEnv>, deps: WebDeps): void {
   // Bundle trailing-slash root + subpaths. Registered AFTER the bare
   // route. A NON-bundle with a trailing slash ⇒ 301 to the no-slash canonical
   // URL. The subpath is derived from `c.req.path` (Hono's `*` comes back
-  // empty in this version — P3 finding), then percent-decoded so an encoded
+  // empty in this Hono version), then percent-decoded so an encoded
   // traversal resolves and is caught by the containment check (malformed
   // encoding ⇒ 404, never 500).
   app.get('/:project/:name/*', async (c) => {
@@ -355,7 +355,7 @@ function fileExists(abs: string): boolean {
 }
 
 /**
- * An indexed artifact whose backing file is gone (should be prevented by D31):
+ * An indexed artifact whose backing file is gone (publish and delete keep file and index in step):
  * 404 + console.error (step 5).
  */
 function missingBacking(c: Context<AppEnv>, project: string, name: string): Response {
@@ -365,7 +365,7 @@ function missingBacking(c: Context<AppEnv>, project: string, name: string): Resp
 
 /**
  * viewer routing for single-file artifacts (bundles handled by the caller).
- * Exhaustive per D29; the final branch is the catch-all attachment.
+ * Exhaustive over artifact kinds; the final branch is the catch-all attachment.
  */
 async function serveViewer(
   c: Context<AppEnv>,
@@ -384,7 +384,7 @@ async function serveViewer(
   if (!fileExists(abs)) return missingBacking(c, project, name);
 
   const ext = extOf(name);
-  c.header('Cache-Control', 'no-cache'); // D41 — all artifact pages
+  c.header('Cache-Control', 'no-cache'); // all artifact pages
 
   // markdown ≤ 10 MB ⇒ rendered page; > 10 MB ⇒ raw bytes. store.get only
   // returns markdown kind when ext is `.md`.
@@ -455,8 +455,8 @@ async function serveViewer(
 
 /**
  * Markdown viewer: read the cached body (+ toc); on a cache miss
- * re-render on demand; if that throws serve raw bytes (§5.12 — markdown never
- * 500s). The raw source is embedded for the instant toggle.
+ * re-render on demand; if that throws serve raw bytes (a markdown page
+ * never 500s). The raw source is embedded for the instant toggle.
  */
 async function renderMarkdownPage(
   c: Context<AppEnv>,
@@ -512,7 +512,7 @@ async function renderMarkdownPage(
     now,
     contentExpirationEnabled: store.contentExpirationEnabled,
     projectsHtml,
-    // Only a gateway-verified human gets write controls; agent browsers and
+    // Only a gateway-verified human gets write controls; bearer callers and
     // unauthenticated local instances see comments read-only.
     commentsWritable: c.get('human') === true,
   }));

@@ -1,5 +1,5 @@
-// 404 page (D38, exact copy). Same page for unknown and expired artifacts —
-// the caller sends status 404 (D38: don't distinguish).
+// 404 page (exact copy). Same page for unknown and expired artifacts —
+// the caller sends status 404 (don't distinguish).
 
 import { layout } from './layout.js';
 

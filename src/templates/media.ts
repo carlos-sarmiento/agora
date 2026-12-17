@@ -1,6 +1,6 @@
 // Image / video / audio viewer pages. Each shows the media centered with
 // a header bar carrying the expiry badge and a Download button. The media is
-// fetched via the artifact's own `?raw=1` URL (exact bytes, D50).
+// fetched via the artifact's own `?raw=1` URL (exact bytes).
 
 import type { ArtifactMeta } from '../types.js';
 import { esc, humanSize, layout, metaBadges } from './layout.js';

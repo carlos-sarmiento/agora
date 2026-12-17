@@ -1,10 +1,10 @@
-// P3 zip fixtures (plan §8 P3) — SIX synthetic, labeled archives written under
+// Bundle zip fixtures — SIX synthetic, labeled archives written under
 // test/fixtures/zip/. Everything here is generated from raw zip bytes with a
 // minimal store-mode (compression method 0) writer, so there is no archiver
 // dependency and the adversarial fixtures (a `../` slip entry, a 10 001-entry
 // bomb) can be built exactly — real archivers refuse to emit a zip-slip name.
 //
-// Run: `npx tsx scripts/make-zip-fixtures.ts`. The P3 vitest suite regenerates
+// Run: `pnpm exec tsx scripts/make-zip-fixtures.ts`. The bundle vitest suite regenerates
 // these in a beforeAll so the committed copies are a convenience, not a
 // dependency; keep this generator authoritative.
 //

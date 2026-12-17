@@ -448,8 +448,8 @@ export const openApiDocument = {
     "/api/csrf": {
       "get": {
         "operationId": "getApiCsrf",
-        "summary": "Issue a CSRF token for the current human session",
-        "description": "Returns a token bound to this origin and the verified human's issuer, subject and login session, valid for about an hour and until Agora restarts. Send it as X-CSRF-Token on the next browser write; fetch a fresh one before each write.",
+        "summary": "Issue a CSRF token for the current human user",
+        "description": "Returns a token bound to this origin and the verified human user, valid for about an hour and until Agora restarts. Send it as X-CSRF-Token on the next browser write; fetch a fresh one before each write.",
         "security": [
           {
             "browserSession": []
@@ -594,7 +594,7 @@ export const openApiDocument = {
             }
           },
           "403": {
-            "description": "Not a gateway-verified human (agent browsers and bearer callers are read-only), not same-origin, or csrf_token_invalid.",
+            "description": "Not a gateway-verified human (bearer callers are read-only), not same-origin, or csrf_token_invalid.",
             "content": {
               "application/json": {}
             }
@@ -750,7 +750,7 @@ export const openApiDocument = {
             }
           },
           "403": {
-            "description": "Not a gateway-verified human (agent browsers and bearer callers are read-only), not same-origin, or csrf_token_invalid.",
+            "description": "Not a gateway-verified human (bearer callers are read-only), not same-origin, or csrf_token_invalid.",
             "content": {
               "application/json": {}
             }
@@ -834,7 +834,7 @@ export const openApiDocument = {
             }
           },
           "403": {
-            "description": "Not a gateway-verified human (agent browsers and bearer callers are read-only), not same-origin, or csrf_token_invalid.",
+            "description": "Not a gateway-verified human (bearer callers are read-only), not same-origin, or csrf_token_invalid.",
             "content": {
               "application/json": {}
             }
@@ -1212,7 +1212,7 @@ export const openApiDocument = {
         "type": "apiKey",
         "in": "header",
         "name": "Remote-User",
-        "description": "Human identity verified by the forward-auth gateway (OIDC session): Remote-Kind human, Remote-Issuer, Remote-User, Remote-Session and Remote-Groups, honored only from the trusted proxy. 401 authentication_required without a verified identity; 403 group_not_allowed outside the configured groups."
+        "description": "Human identity set by the forward-auth gateway: the configured user and groups headers (Remote-User and Remote-Groups by default), honored only from the trusted proxy. 401 authentication_required without a verified identity; 403 group_not_allowed outside the configured groups."
       }
     }
   }

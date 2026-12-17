@@ -1,6 +1,6 @@
-// P5 gate (plan §8 P5) — full assembly: sweeper wiring, healthz, special routes.
+// Full-assembly gate — sweeper wiring, healthz, special routes.
 //
-// One real serve() on port 0 (D44b) drives everything end-to-end: MCP tool
+// One real serve() on port 0 drives everything end-to-end: MCP tool
 // calls (get_artifact/list_artifacts/reserved-name) need a live socket; the web
 // routes (404/redirects/healthz/assets) are hit over HTTP too so the gate proves
 // the actually-wired stack, not app.request() in isolation. The clock is
@@ -8,7 +8,7 @@
 // once and shared. gitops uses a real bare file:// remote so `unpushed_commits`
 // / `push_enabled` in healthz are exercised as non-null.
 //
-// Asserts (P5): publish ttl 1d, advance 25h — BEFORE sweep web 404s,
+// Asserts: publish ttl 1d, advance 25h — BEFORE sweep web 404s,
 // get_artifact ⇒ not_found, list_artifacts omits it; after sweep expire commit
 // in log + cache gone; healthz EXACT key set; GET /{project} ⇒ 404 page;
 // /favicon.ico ⇒ 302 /assets/favicon.svg; /robots.txt ⇒ 200 pinned body;
@@ -315,7 +315,7 @@ describe('P5 gate — special routes + caching', () => {
     await teardown(ctx);
   });
 
-  it('GET /{project} (no name) ⇒ D38 404 page', async () => {
+  it('GET /{project} (no name) ⇒ 404 page', async () => {
     const res = await fetch(`${ctx.base}/p5`);
     expect(res.status).toBe(404);
     expect(await res.text()).toContain('Artifact not found');

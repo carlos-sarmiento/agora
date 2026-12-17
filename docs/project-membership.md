@@ -106,8 +106,7 @@ Refresh intervals are 1–86400 seconds; timeouts are 1–60000 milliseconds.
 Mount the token file directly and read-only. Startup rejects missing, empty,
 non-regular, symbolic-link, oversized (over 16 KiB), or whitespace-containing
 tokens. A trailing newline is allowed. The token is read at startup, kept only in
-memory, and is never returned or logged. Credential changes require a separately
-authorized service restart.
+memory, and is never returned or logged. Credential changes take effect on restart.
 
 Agora sends only `GET {base_url}/api/v1/agora-projects` with bearer authorization.
 Kazi must supply a JSON array of `{agora_project, kazi_id, name, status}`. Unknown
@@ -116,10 +115,8 @@ entire snapshot rather than partially replacing good data. Responses are bounded
 to 4 MiB and 10000 entries; redirects are not followed. Both headers and the full
 body share the configured timeout.
 
-The endpoint is supplied by Kazi.
-**Provisioning Agora's Kazi credential, mounting it, and enabling the configuration
-are separate approval-gated operations.** This PR does not create credentials,
-change production configuration, deploy, or restart services.
+The endpoint is supplied by Kazi, a project tracker; any service that serves the
+same shape works.
 
 ## Freshness and UI
 

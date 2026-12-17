@@ -1,26 +1,22 @@
-// Generates the P4 fixtures that are binary or harvested (P4 inventory).
-// The hand-authored markdown/txt fixtures live in test/fixtures/md/ committed;
-// this script produces the ones that must be built:
+// Generates the rendering/viewer test fixtures that are binary or large.
+// The hand-authored markdown/txt fixtures (including the synthetic
+// design-doc.md) live in test/fixtures/md/ committed; this script produces the
+// ones that must be built:
 //
-//   real-design-doc.md  — a copy of this project's design doc (harvest)
 //   sample.json         — ~50 KB of synthetic-but-realistic package-lock JSON
 //   large.txt           — > 512 KB of text (raw-bytes threshold)
 //   pixel.png           — a 1×1 PNG
 //   tone.wav            — a 1 s mono WAV
 //
-// Idempotent; safe to re-run. Run: npx tsx scripts/make-p4-fixtures.ts
+// Idempotent; safe to re-run. Run: pnpm exec tsx scripts/make-p4-fixtures.ts
 
-import { mkdirSync, writeFileSync, copyFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { deflateSync } from 'node:zlib';
 
 const OUT = join(import.meta.dirname, '..', 'test', 'fixtures', 'md');
-const DESIGN = join(import.meta.dirname, '..', 'docs', 'plans', '2026-07-10-artifacts-design.md');
 
 mkdirSync(OUT, { recursive: true });
-
-// ---- real-design-doc.md (harvest) -----------------------------------------
-copyFileSync(DESIGN, join(OUT, 'real-design-doc.md'));
 
 // ---- sample.json (~50 KB, package-lock shaped) ----------------------------
 {

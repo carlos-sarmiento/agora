@@ -235,9 +235,9 @@ export type PublishInput = {
   transferAdmission?: () => void;
   project: string;
   name: string;
-  /** Required 1–500 chars on create; optional on overwrite (§3a). */
+  /** Required 1–500 chars on create; optional on overwrite (keeps the previous one). */
   description?: string;
-  /** Already handler-validated per D9. */
+  /** Already validated by the handler (1–30 days). */
   ttl_days: number;
   overwrite?: boolean;
   kind?: ArtifactKind;
@@ -255,9 +255,9 @@ export interface StoreOptions {
   /** Whitelist source for bundle-entry validation. */
   config: Pick<Config, 'allowed_extensions' | 'content_expiration_enabled'>;
   /**
-   * The boot-time renderer (P4). When present, publish writes the render
+   * The boot-time renderer. When present, publish writes the render
    * cache after commit (markdown ≤ 10 MB and code-viewable extensions). Optional
-   * so P1–P3 unit suites can construct a Store without a highlighter.
+   * so storage-only unit suites can construct a Store without a highlighter.
    */
   renderer?: Renderer;
   now?: () => number;
@@ -391,7 +391,7 @@ export class Store {
     return this.cacheDir;
   }
 
-  /** Whether a boot-time renderer is wired (P4). */
+  /** Whether a boot-time renderer is wired. */
   get hasRenderer(): boolean {
     return this.renderer !== undefined;
   }
@@ -486,7 +486,7 @@ export class Store {
   private async renderCacheFor(meta: ArtifactMeta, abs: string): Promise<void> {
     if (!this.renderer) return;
     if (meta.kind === 'markdown') {
-      if (meta.size_bytes > MAX_RENDER_BYTES) return; // D29 — never rendered
+      if (meta.size_bytes > MAX_RENDER_BYTES) return; // too large: never rendered
       const src = await readFile(abs, 'utf8');
       const result = this.renderer.renderMarkdown(src);
       await writeRenderCache(this.cacheDir, meta.project, meta.name, result);
@@ -705,7 +705,7 @@ export class Store {
 
         // size_bytes + content_type depend on the kind: a bundle's size
         // is the sum of its extracted files, its type is HTML; a file's size is
-        // the byte count and its type is the D28 MIME for its extension.
+        // the byte count and its type is the MIME type for its extension.
         let sizeBytes: number;
         let contentType: string;
 
@@ -774,7 +774,7 @@ export class Store {
           project: input.project,
           name: input.name,
           kind,
-          // overwrite with omitted description keeps the previous one (§3a)
+          // overwrite with omitted description keeps the previous one
           description: input.description ?? (isOverwrite ? existing!.description : ''),
           agent: identity,
           content_type: contentType,

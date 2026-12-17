@@ -8,8 +8,7 @@ test/fixtures/zip/
 
 # Generated P4 fixtures (scripts/make-p4-fixtures.ts is authoritative; the P4
 # suite regenerates them in beforeAll). The hand-authored md/txt fixtures are
-# committed; these buildable/harvested ones are not.
-test/fixtures/md/real-design-doc.md
+# committed; these built ones are not.
 test/fixtures/md/sample.json
 test/fixtures/md/large.txt
 test/fixtures/md/pixel.png

@@ -140,7 +140,7 @@ async function fromArtifactError(e: ArtifactError, store: Store): Promise<ToolRe
 }
 
 /**
- * Build a fresh McpServer with the tools bound to `identity` (D47 — a new
+ * Build a fresh McpServer with the tools bound to `identity` (a new
  * instance per POST; identity captured in the closure).
  */
 export function buildMcpServer(identity: string, deps: McpDeps, version: string): McpServer {
@@ -371,7 +371,7 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
   /**
    * Shared store.publish call for staged (rename-claim) and bundle
    * (zip-extract) content sources. `kind: 'auto'` is passed as undefined so
-   * store.kindFor() applies D21 (.md ⇒ markdown, every other whitelisted ext ⇒
+   * store.kindFor() picks the kind (.md ⇒ markdown, every other whitelisted ext ⇒
    * file); `kind: 'bundle'` forces the bundle kind.
    */
   async function publishToStore(source: ContentSource, core: PublishCore): Promise<ToolResult> {
@@ -906,7 +906,7 @@ export function buildMcpServer(identity: string, deps: McpDeps, version: string)
   }
 
   // repoDir + now are threaded through McpDeps for future use (the store owns
-  // bundle extraction and paths, so P3 did not need them here).
+  // bundle extraction and paths, so the tool handlers do not need them yet).
   void repoDir;
   void now;
 

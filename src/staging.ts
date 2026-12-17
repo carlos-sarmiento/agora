@@ -52,7 +52,7 @@ export class Staging {
   }
 
   /**
-   * Where a bundle claim moves the `.bin` to (P3 bundle claim atomicity). The
+   * Where a bundle claim moves the `.bin` to, so the claim is atomic. The
    * atomic `.bin` → `.claimed` rename IS the claim, mirroring the single-file
    * rename into the tree: a concurrent loser's rename finds the `.bin` gone
    * (ENOENT) ⇒ StagedBytesGoneError ⇒ bad_handle.
@@ -73,7 +73,7 @@ export class Staging {
     // Recover any `.claimed` bytes left by a crash mid-extraction: rename them
     // back to `.bin` so the handle is claimable again (the extraction never
     // completed, so nothing downstream consumed the record). Mirrors the
-    // single-file rollback philosophy for the bundle claim path (P3).
+    // single-file rollback philosophy for the bundle claim path.
     for (const name of entries) {
       if (!name.endsWith('.claimed')) continue;
       const handle = name.slice(0, -'.claimed'.length);
@@ -113,10 +113,10 @@ export class Staging {
    * Resolve a handle to its `.bin` for a publish. The `.bin` path is the
    * claim target:
    *  - kind auto/file ⇒ `store.publish` atomically `fs.rename`s this path into
-   *    the repo tree (the rename IS the claim, gotcha 12); on success the caller
+   *    the repo tree (the rename IS the claim); on success the caller
    *    calls `consumeRecord(handle)` to drop the record + `.json` (the `.bin` is
    *    already gone). A second concurrent claim fails at the rename (ENOENT).
-   *  - kind bundle (P3) ⇒ the caller reads the archive from `.bin` and calls
+   *  - kind bundle ⇒ the caller reads the archive from `.bin` and calls
    *    `consume(handle)` on success to delete `.bin` + `.json` + record.
    *
    * On any publish failure the caller consumes nothing and the handle stays
@@ -133,7 +133,7 @@ export class Staging {
 
   /**
    * Delete the staged bytes (`.bin` AND `.claimed`) + `.json` + record (bundle
-   * success path, P3). On the atomic-claim bundle path the bytes live at
+   * success path). On the atomic-claim bundle path the bytes live at
    * `.claimed` by the time this runs; the `.bin` rm is a harmless no-op. Kept
    * for both so a caller need not know which name currently holds the bytes.
    */
@@ -145,7 +145,7 @@ export class Staging {
 
   /**
    * Drop the record + `.json` mirror after the `.bin` has already been renamed
-   * into the repo tree by `store.publish` (rename-claim success path, D25). The
+   * into the repo tree by `store.publish` (rename-claim success path). The
    * `.bin` is gone by now; this only clears staging bookkeeping.
    */
   async consumeRecord(handle: string): Promise<void> {

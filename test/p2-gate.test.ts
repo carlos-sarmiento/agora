@@ -1,5 +1,5 @@
-// P2 gate (plan §8 P2) — the vitest half (D44b): a REAL serve() on port 0 so
-// /mcp and /upload have live Node sockets. Covers: streamed 60 MB
+// MCP + upload gate — the vitest half of scripts/gate-p2.sh: a REAL serve()
+// on port 0 so /mcp and /upload have live Node sockets. Covers: streamed 60 MB
 // upload ⇒ sha256 match after claim; > cap upload ⇒ 413 + no staging file
 // left; handle purge after an injected-clock advance. Plus MCP tool coverage
 // backing the shell gate (initialize, tool list, invalid_ttl, conflict,
@@ -147,7 +147,7 @@ describe('P2 gate — MCP endpoint + tools (real serve, port 0)', () => {
     await teardown(ctx);
   });
 
-  it('R19: POST /mcp without the dual Accept header ⇒ 406', async () => {
+  it('POST /mcp without the dual Accept header ⇒ 406', async () => {
     const res = await fetch(`${ctx.base}/mcp`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${TOKEN}`, Accept: 'application/json' },

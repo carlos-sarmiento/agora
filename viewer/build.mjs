@@ -1,5 +1,5 @@
 // Bundles viewer/board (three.js + the board viewer) into public/board-viewer.js.
-// Run by `npm run build`, before the browser suite, and in the Docker build stage.
+// Run by `pnpm run build`, before the browser suite, and in the Docker build stage.
 import { build } from 'esbuild';
 import { readFileSync } from 'node:fs';
 const root = new URL('../', import.meta.url).pathname;
