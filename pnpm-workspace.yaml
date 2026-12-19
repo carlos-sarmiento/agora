@@ -2,3 +2,8 @@
 # binary; nothing else needs a build step.
 allowBuilds:
   esbuild: true
+# These Nebartva releases are newer than the minimum release age; drop the
+# exclusions once they are older than it.
+minimumReleaseAgeExclude:
+  - '@oripoto/nebartva-file-transfers@2026.12.17'
+  - '@oripoto/nebartva-resource@1.6.0'
